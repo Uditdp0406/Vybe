@@ -216,7 +216,9 @@ const wrap = (fn) => async (req, res) => {
 // ---------- http ----------
 const app = express();
 app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+// no-cache = the browser re-checks each file (cheap: unchanged files aren't re-sent), so
+// phones pick up a new version of the app without needing a hard refresh.
+app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 
 const publicTrack = ({ path: _p, mtime: _m, ...t }) => ({ ...t, cover: t.cover ? `/api/cover/${t.id}` : null });
 

@@ -188,7 +188,20 @@ function dominantColor(url) {
   colorCache.set(url, p);
   return p;
 }
-const palette = ['#e13300', '#1e3264', '#8400e7', '#e8115b', '#148a08', '#bc5900', '#477d95', '#503750', '#af2896', '#0d73ec', '#8d67ab', '#27856a', '#ba5d07', '#e91429', '#777777'];
+// A glow-friendly version of a colour: keep its hue, but make it rich enough to glow.
+// Grey or near-black artwork falls back towards Vybe's violet.
+function vivid(rgb) {
+  const m = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(rgb || '');
+  if (!m) return '#6d3bff';
+  const [r, g, b] = m.slice(1).map((v) => v / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = Math.round(h * 60 + 360) % 360;
+  const s = d / (1 - Math.abs(mx + mn - 1) || 1);
+  return s < 0.18 ? 'hsl(258 70% 52%)' : `hsl(${h} ${Math.round(Math.max(s, 0.6) * 100)}% 52%)`;
+}
+const palette = ['#7c3aed', '#db2777', '#f97316', '#0ea5e9', '#14b8a6', '#a21caf', '#e11d48', '#6366f1', '#d97706', '#0891b2', '#8b5cf6', '#ec4899', '#059669', '#3b82f6', '#c026d3'];
 const colorFor = (s) => palette[parseInt(strHash(s), 36) % palette.length];
 
 // ---------------------------------------------------------------- player
@@ -394,6 +407,7 @@ function renderControls() {
   $('#repeatBtn').classList.toggle('on', P.repeat !== 'off');
   $('#repeatBtn').title = { off: 'Enable repeat', all: 'Enable repeat one', one: 'Disable repeat' }[P.repeat] + ' (R)';
   $$('.big-play[data-ctx]').forEach((b) => { const [type, ...rest] = b.dataset.ctx.split('|'); b.innerHTML = ico(isCtxPlaying(type, rest.join('|')) ? 'pause' : 'play'); });
+  $('#player').classList.toggle('is-playing', !audio.paused); // spins the cover disc
   const t = T(P.current);
   document.title = t && !audio.paused ? `${t.title} • ${t.artist}` : 'Vybe';
 }
@@ -401,7 +415,9 @@ function updateNowPlaying() {
   const t = T(P.current);
   if (!t) return;
   $('#nowCover').style.backgroundImage = t.cover ? `url('${t.cover}')` : '';
-  $('#nowCover').innerHTML = t.cover ? '' : `<div class="art" style="width:100%;height:100%;border-radius:4px">${ico('note')}</div>`;
+  $('#nowCover').innerHTML = t.cover ? '' : `<div class="art" style="width:100%;height:100%">${ico('note')}</div>`;
+  // The background glow takes its colour from the song's artwork.
+  if (t.cover) dominantColor(t.cover).then((c) => { if (c && P.current === t.id) document.body.style.setProperty('--aura', vivid(c)); });
   $('#nowTitle').textContent = t.title;
   $('#nowTitle').href = albumHref(t) || artistHref(t);
   $('#nowArtist').textContent = t.artist;

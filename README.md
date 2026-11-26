@@ -1,6 +1,6 @@
 # Vybe
 
-A personal, Spotify-style music player that runs on your own computer. Search any song, open any artist or album, see what's trending, then press play.
+A personal music player that runs on your own computer, with a "night glow" look: frosted-glass panels and a soft background glow that takes its colour from whatever is playing. Search any song, open any artist or album, see what's trending, then press play.
 
 - **Catalog** (search, charts, albums, artists, artwork) comes from Apple's free public iTunes/Apple Music data.
 - **Audio** is pulled from YouTube on demand: when you press play, the server uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) to find the best-matching upload for that song (preferring official audio and skipping live, cover and remix versions) and streams it to the player.
@@ -87,7 +87,7 @@ Your **Blend** taste code uses the same learning, so skipped and "Not interested
 
 ## Blend with a friend
 
-Mix your taste with a friend's into one playlist, like Spotify Blend. You each run your own Vybe; there's no shared server.
+Mix your taste with a friend's into one shared playlist. You each run your own Vybe; there's no shared server.
 
 1. Open **Blend**, add your name, tap **Copy code** and send the code (it starts with `VYBE-TASTE-`) to your friend in any chat app.
 2. Paste the code your friend sends you and tap **Create Blend**.

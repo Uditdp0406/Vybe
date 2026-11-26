@@ -2,7 +2,7 @@
   "name": "vybe",
   "version": "1.0.0",
   "private": true,
-  "description": "A personal, self-run Spotify-style player for your own music files.",
+  "description": "A personal, self-run music player: stream any song, recommendations that follow your vibe, Blend and Listen together with friends.",
   "type": "module",
   "main": "server.js",
   "scripts": {
