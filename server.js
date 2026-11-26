@@ -256,7 +256,9 @@ app.get('/api/cover/:id', (req, res) => {
 
 app.get('/api/state', (req, res) => {
   const tracks = [...referencedIds()].map((id) => online.catalog.get(id)).filter(Boolean);
-  res.json({ playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks });
+  // Region from config.json / COUNTRY, if set; the app uses it until you pick one yourself.
+  const configuredCountry = (process.env.COUNTRY || existsSync(path.join(__dirname, 'config.json'))) ? config.country : null;
+  res.json({ playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks, country: configuredCountry });
 });
 
 // ---- online catalog

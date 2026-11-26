@@ -717,6 +717,11 @@ view.addEventListener('click', (e) => {
       return trackMenu(selectedIds(row), r.left - 160, r.bottom, { playlist: rowCtx(row).L.playlist });
     }
     selectRow(row, e);
+    // A plain click plays the song; Shift/Ctrl/Cmd-click only selects.
+    if (!(e.shiftKey || e.ctrlKey || e.metaKey)) {
+      if (P.current === row.dataset.id) { if (audio.paused) audio.play().catch(() => {}); }
+      else playRow(row);
+    }
     return;
   }
   const bp = e.target.closest('[data-play]');
@@ -724,10 +729,20 @@ view.addEventListener('click', (e) => {
   const go = e.target.closest('[data-href]');
   if (go) location.hash = go.dataset.href;
 });
-view.addEventListener('dblclick', (e) => {
+// Start finding a song's audio while the pointer rests on it, so the click plays sooner.
+const warmed = new Set();
+let hoverTimer = null;
+function warm(id) {
+  if (!id || !isOnline(id) || warmed.has(id) || id === P.current) return;
+  warmed.add(id);
+  api(withCountry(`/api/prepare/${encodeURIComponent(id)}`), { method: 'POST' }).catch(() => warmed.delete(id));
+}
+view.addEventListener('pointerover', (e) => {
   const row = e.target.closest('.tr[data-id]');
-  if (row && !e.target.closest('button, a')) playRow(row);
+  clearTimeout(hoverTimer);
+  if (row) hoverTimer = setTimeout(() => warm(row.dataset.id), 250);
 });
+view.addEventListener('pointerdown', (e) => warm(e.target.closest('.tr[data-id]')?.dataset.id));
 view.addEventListener('contextmenu', async (e) => {
   const row = e.target.closest('.tr[data-id]');
   if (row) {
@@ -1373,6 +1388,7 @@ async function loadLibrary() {
 }
 async function loadState() {
   const s = await api('/api/state');
+  if (!store.get('country', null) && COUNTRIES[s.country]) country = s.country;
   register(s.tracks);
   D.playlists = s.playlists; D.likesOrder = s.likes; D.likes = new Set(s.likes); D.plays = s.plays; D.history = s.history;
 }

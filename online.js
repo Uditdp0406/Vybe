@@ -55,6 +55,23 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       const obj = JSON.parse(await fs.readFile(CATALOG_FILE, 'utf8'));
       for (const t of obj.tracks || []) catalog.set(t.id, t);
     } catch {}
+    try {
+      const obj = JSON.parse(await fs.readFile(STREAMS_FILE, 'utf8'));
+      const now = Date.now();
+      for (const [k, e] of Object.entries(obj)) if (e.exp > now) streamCache.m.set(k, e);
+    } catch {}
+  }
+  // Audio links last a few hours; keeping them on disk lets recently played songs start
+  // instantly after a restart.
+  const STREAMS_FILE = path.join(dataDir, 'streams.json');
+  let streamsTimer = null;
+  function saveStreams() {
+    clearTimeout(streamsTimer);
+    streamsTimer = setTimeout(async () => {
+      const now = Date.now(), out = {};
+      for (const [k, e] of streamCache.m) if (e.exp > now) out[k] = e;
+      try { await fs.writeFile(STREAMS_FILE + '.tmp', JSON.stringify(out)); await fs.rename(STREAMS_FILE + '.tmp', STREAMS_FILE); } catch {}
+    }, 1000);
   }
   let saveTimer = null;
   function saveCatalog(referencedIds) {
@@ -267,12 +284,115 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   const LOCAL_BIN = path.join(binDir, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
   let ytdlpReady = null;
   let jsRuntimeFlag = true;
+  let ytBin = null; // the yt-dlp program to run right now
+
+  // ---- folder build of yt-dlp
+  // The single-file yt-dlp unpacks itself on every run, which costs ~2s each time a song
+  // is played. The "folder" build is already unpacked and starts in about a second.
+  // It can't update itself, so Vybe installs each new release into bin/ytdlp-<version>/.
+  const FOLDER_ASSET = {
+    win32: { x64: 'yt-dlp_win.zip', arm64: 'yt-dlp_win_arm64.zip', ia32: 'yt-dlp_win_x86.zip' },
+    darwin: { x64: 'yt-dlp_macos.zip', arm64: 'yt-dlp_macos.zip' },
+    linux: { x64: 'yt-dlp_linux.zip', arm64: 'yt-dlp_linux_aarch64.zip' },
+  }[process.platform]?.[process.arch];
+  const FOLDER_RE = /^ytdlp-(\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)$/;
+
+  async function findExe(dir) {
+    for (const sub of ['', ...(await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((d) => d.isDirectory()).map((d) => d.name)]) {
+      const names = await fs.readdir(path.join(dir, sub)).catch(() => []);
+      const exe = names.find((n) => /^yt-dlp(_[a-z0-9]+)*(\.exe)?$/i.test(n));
+      if (exe) return path.join(dir, sub, exe);
+    }
+    return null;
+  }
+  async function installedFolderBuilds() {
+    const names = (await fs.readdir(binDir).catch(() => [])).filter((n) => FOLDER_RE.test(n));
+    return names.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  }
+  async function latestTag() {
+    const res = await fetch('https://github.com/yt-dlp/yt-dlp/releases/latest', { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+    const tag = (res.headers.get('location') || '').match(/\/tag\/([^/?#]+)$/)?.[1];
+    if (!tag || !FOLDER_RE.test('ytdlp-' + tag)) throw new Error('could not find the latest yt-dlp version');
+    return tag;
+  }
+  function unzip(zip, dest) {
+    if (process.platform === 'win32') return run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', dest], 300000);
+    if (process.platform === 'darwin') return run('ditto', ['-x', '-k', zip, dest], 300000);
+    return run('unzip', ['-q', '-o', zip, '-d', dest], 300000);
+  }
+  async function installFolderBuild(tag) {
+    const dest = path.join(binDir, 'ytdlp-' + tag);
+    const tmp = dest + '.part';
+    const zip = path.join(binDir, FOLDER_ASSET + '.download');
+    await fs.rm(tmp, { recursive: true, force: true });
+    await fs.mkdir(tmp, { recursive: true });
+    try {
+      const url = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/${FOLDER_ASSET}`;
+      log.log(`  Downloading yt-dlp ${tag} (faster-starting folder build) …`);
+      const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(300000) });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(zip));
+      const x = await unzip(zip, tmp);
+      if (x.code !== 0) throw new Error('could not unpack: ' + (x.err.trim().split('\n').pop() || 'exit ' + x.code));
+      const exe = await findExe(tmp);
+      if (!exe) throw new Error('no yt-dlp program in the download');
+      if (process.platform !== 'win32') await fs.chmod(exe, 0o755);
+      const v = await run(exe, ['--version'], 120000);
+      if (v.code !== 0) throw new Error('the new yt-dlp would not start');
+      await fs.rename(tmp, dest);
+      log.log(`  yt-dlp ${tag} ready.`);
+      return path.join(dest, path.relative(tmp, exe));
+    } catch (e) {
+      await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+      throw e;
+    } finally {
+      await fs.rm(zip, { force: true }).catch(() => {});
+    }
+  }
+  // Use the newest installed folder build; remove older ones and the single-file copy.
+  async function useFolderBuild() {
+    const [newest, ...old] = await installedFolderBuilds();
+    const exe = newest && await findExe(path.join(binDir, newest));
+    if (!exe) return null;
+    for (const n of old) fs.rm(path.join(binDir, n), { recursive: true, force: true }).catch(() => {});
+    fs.rm(LOCAL_BIN, { force: true }).catch(() => {});
+    return exe;
+  }
+  // Once a day, install a newer release if there is one. Songs keep playing on the
+  // current copy meanwhile; the new one is used from the next song on.
+  async function updateFolderBuild({ force = false } = {}) {
+    const stamp = path.join(binDir, '.last-update');
+    let last = 0;
+    try { last = Number(await fs.readFile(stamp, 'utf8')) || 0; } catch {}
+    if (!force && Date.now() - last < 24 * 3600 * 1000) return null;
+    await fs.writeFile(stamp, String(Date.now())).catch(() => {});
+    const tag = await latestTag();
+    if ((await installedFolderBuilds()).includes('ytdlp-' + tag)) return null;
+    return installFolderBuild(tag);
+  }
 
   function ensureYtdlp() {
-    if (process.env.YTDLP_PATH) return Promise.resolve(process.env.YTDLP_PATH);
+    if (process.env.YTDLP_PATH) return Promise.resolve(ytBin = process.env.YTDLP_PATH);
     if (ytdlpReady) return ytdlpReady;
     ytdlpReady = (async () => {
-      if (existsSync(LOCAL_BIN)) { selfUpdate(); return LOCAL_BIN; }
+      await fs.mkdir(binDir, { recursive: true });
+      if (FOLDER_ASSET) {
+        ytBin = await useFolderBuild();
+        if (ytBin) {
+          updateFolderBuild().then((exe) => { if (exe) ytBin = exe; }).catch((e) => log.warn('  yt-dlp update check failed:', e.message));
+          return ytBin;
+        }
+        // No folder build yet. If the older single-file copy is here, play with it while
+        // the folder build downloads; otherwise wait for the download.
+        const install = updateFolderBuild({ force: true }).then((exe) => { if (exe) ytBin = exe; return exe; });
+        if (existsSync(LOCAL_BIN)) {
+          install.catch((e) => log.warn(`  Could not get the faster yt-dlp (${e.message}); keeping the current one.`));
+          return (ytBin = LOCAL_BIN);
+        }
+        try { if (await install) return ytBin; }
+        catch (e) { log.warn(`  Could not get the faster yt-dlp (${e.message}); trying the single-file version.`); }
+      }
+      if (existsSync(LOCAL_BIN)) { selfUpdate(); return (ytBin = LOCAL_BIN); }
       await fs.mkdir(binDir, { recursive: true });
       const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${ASSET}`;
       log.log(`  Downloading yt-dlp (one-time) from ${url} …`);
@@ -285,11 +405,11 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
         await fs.rename(tmp, LOCAL_BIN);
         await fs.writeFile(path.join(binDir, '.last-update'), String(Date.now()));
         log.log('  yt-dlp ready.');
-        return LOCAL_BIN;
+        return (ytBin = LOCAL_BIN);
       } catch (e) {
         log.warn(`  Could not download yt-dlp (${e.message}). Trying "yt-dlp" from your PATH.`);
         ytdlpReady = null;
-        return 'yt-dlp';
+        return (ytBin = 'yt-dlp');
       }
     })();
     return ytdlpReady;
@@ -319,7 +439,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   }
 
   async function ytJson(args, timeout = 45000) {
-    const bin = await ensureYtdlp();
+    const bin = (await ensureYtdlp(), ytBin) || 'yt-dlp'; // ytBin can switch to a newer copy later
     const common = ['-J', '--no-warnings', '--no-progress'];
     // Newer yt-dlp needs a JavaScript runtime for YouTube; Node is right here.
     const js = jsRuntimeFlag ? ['--js-runtimes', `node:${process.execPath}`] : [];
@@ -353,12 +473,49 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     };
   }
 
+  // Search YouTube by reading its results page directly. About 1s, versus 4-5s for
+  // starting yt-dlp, which matters because this runs every time a new song is played.
+  // Returns entries shaped like yt-dlp's flat-playlist output; null if the page changed.
+  const hms = (s) => String(s || '').split(':').reduce((a, x) => a * 60 + (Number(x) || 0), 0) || null;
+  async function ytSearchPage(q) {
+    const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAQ%253D%253D&hl=en`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'SOCS=CAI' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error('YouTube search HTTP ' + res.status);
+    const html = await res.text();
+    const m = html.match(/var ytInitialData = (\{.*?\});<\/script>/s);
+    if (!m) return null;
+    const found = [];
+    (function walk(o) {
+      if (!o || typeof o !== 'object') return;
+      if (o.videoRenderer) { found.push(o.videoRenderer); return; }
+      for (const k in o) walk(o[k]);
+    })(JSON.parse(m[1]));
+    return found.filter((v) => v.videoId && v.lengthText).map((v) => ({
+      id: v.videoId,
+      title: (v.title?.runs || []).map((r) => r.text).join(''),
+      channel: v.ownerText?.runs?.[0]?.text || null,
+      duration: hms(v.lengthText.simpleText),
+      view_count: Number(String(v.viewCountText?.simpleText || '').replace(/\D/g, '')) || null,
+    }));
+  }
+  async function ytSearch(q, n) {
+    try {
+      const r = await ytSearchPage(q);
+      if (r?.length) return r.slice(0, n);
+    } catch (e) { log.warn('  YouTube page search failed, using yt-dlp:', e.message); }
+    const j = await ytJson(['--flat-playlist', `ytsearch${n}:${q}`], 30000);
+    return (j.entries || []).filter((e) => e.id);
+  }
+
   async function searchYouTube(q) {
     const key = 'yts:' + q.toLowerCase();
     const hit = apiCache.get(key);
     if (hit) return hit;
-    const j = await ytJson(['--flat-playlist', `ytsearch15:${q}`], 30000);
-    const vids = (j.entries || []).filter((e) => e.id && e.duration && e.duration < 20 * 60).map((e) => remember(mapVideo(e)));
+    const entries = await ytSearch(q, 15);
+    const vids = entries.filter((e) => e.duration && e.duration < 20 * 60).map((e) => remember(mapVideo(e)));
     return apiCache.set(key, vids);
   }
 
@@ -385,8 +542,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   async function findVideoId(t) {
     if (t.ytId) return t.ytId;
     const q = `${String(t.artist).split(',')[0]} - ${t.title}`;
-    const j = await ytJson(['--flat-playlist', `ytsearch8:${q} audio`], 30000);
-    const entries = (j.entries || []).filter((e) => e.id);
+    const entries = await ytSearch(`${q} audio`, 8);
     if (!entries.length) throw new Error('No YouTube match found');
     entries.sort((a, b) => scoreVideo(b, t) - scoreVideo(a, t));
     t.ytId = entries[0].id;
@@ -397,7 +553,12 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   async function streamInfo(ytId) {
     const hit = streamCache.get(ytId);
     if (hit) return hit;
-    const j = await ytJson(['-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best', '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`]);
+    // Links from YouTube's TV client are often refused (403) when streamed, while the
+    // visionOS client's links play reliably. Ask for that one first; fall back to yt-dlp's defaults.
+    const args = ['-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best', '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`];
+    let j;
+    try { j = await ytJson(['--extractor-args', 'youtube:player_client=visionos', ...args]); }
+    catch { j = await ytJson(args); }
     const f = j.url ? j : (j.requested_formats || [])[0];
     if (!f?.url) throw new Error('No playable audio stream');
     const ext = f.ext || j.ext;
@@ -412,7 +573,9 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     let ttl = 5 * 3600 * 1000;
     const exp = Number(new URL(f.url).searchParams.get('expire'));
     if (exp) ttl = Math.max(60000, exp * 1000 - Date.now() - 10 * 60 * 1000);
-    return streamCache.set(ytId, info, ttl);
+    streamCache.set(ytId, info, ttl);
+    saveStreams();
+    return info;
   }
 
   // Resolve a track id to a playable stream (deduped, so prefetch + play share work).

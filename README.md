@@ -19,13 +19,13 @@ npm start
 
 Open **http://localhost:4848**.
 
-On first start Vybe downloads the `yt-dlp` program into `bin/` (one time, about 30 MB) and keeps it updated daily, because YouTube changes often. If you'd rather use your own copy, set `YTDLP_PATH=/path/to/yt-dlp`.
+On first start Vybe downloads the `yt-dlp` program into `bin/` (one time, about 25 MB to download, 40 MB unpacked) and checks daily for a newer version, because YouTube changes often. It uses yt-dlp's unpacked "folder" build, which starts about 2 seconds faster per song than the single-file version. On platforms without one, it falls back to the single file. If you'd rather use your own copy, set `YTDLP_PATH=/path/to/yt-dlp`.
 
 Pick your country with the dropdown on Home: it controls the charts and which catalog you search. You can also set a default with `"country": "IN"` in `config.json` (copy `config.example.json`).
 
 ### If a song won't play
 
-- The first play of a song takes a few seconds while it's matched on YouTube. After that it's cached, and the next song in the queue is prepared in advance.
+- The first play of a song takes about 4 seconds while it's matched on YouTube. Resting the pointer on a song starts this early. After that it's cached (also across restarts, for a few hours), and the next song in the queue is prepared in advance.
 - If it keeps failing, yt-dlp is probably out of date: delete the `bin/` folder and restart Vybe to fetch the latest version.
 - Wrong version of a song? Right-click it and choose **Open on YouTube** to see what was matched. The *From YouTube* section of search lets you play an exact upload.
 
