@@ -1,6 +1,7 @@
 node_modules/
 # Your personal library cache, playlists, likes and play history
 data/
+data-*/
 # Your music and local settings stay on your machine
 music/*
 !music/.gitkeep

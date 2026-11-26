@@ -234,6 +234,7 @@ function load(id, autoplay = true, startAt = 0) {
   if (autoplay) audio.play().catch(() => {});
   updateNowPlaying();
   savePlayer();
+  window.onVybeLoad?.(id);
 }
 function upcomingId() {
   if (P.manual.length) return P.manual[0];
@@ -323,7 +324,8 @@ audio.addEventListener('playing', () => { setLoading(false); P.failures = 0; pre
 audio.addEventListener('waiting', () => setLoading(true));
 audio.addEventListener('canplay', () => setLoading(false));
 audio.addEventListener('pause', () => { renderControls(); updatePlayingMarks(); savePlayer(); });
-audio.addEventListener('ended', () => next(true));
+// While listening together, only the person in control moves on to the next song.
+audio.addEventListener('ended', () => { if (window.vybeFollowing?.()) return; next(true); });
 audio.addEventListener('error', async () => {
   if (!audio.src || !P.current) return;
   setLoading(false);
@@ -654,7 +656,7 @@ function rowHtml(lid, i, id, numbers, added, art) {
   if (!t) return '';
   const n = numbers === 'track' ? (t.trackNo || '–') : i + 1;
   const liked = D.likes.has(id);
-  const addedTxt = added === 'Date added' ? ago(t.addedAt) : added === 'Plays' ? plural(D.plays[id] || 0, 'play') : '';
+  const addedTxt = added === 'Date added' ? ago(t.addedAt) : added === 'Plays' ? plural(D.plays[id] || 0, 'play') : added === 'From' ? blendFrom.get(id) || '' : '';
   const ah = albumHref(t);
   return `<div class="tr" draggable="true" data-i="${i}" data-id="${esc(id)}">
     <div class="c-num"><span class="n" data-n="${n}">${n}</span><button class="p">${ico('play')}</button></div>
@@ -825,6 +827,7 @@ async function idsForPlayAttr(v) {
   if (type === 'songs') return sortedSongs();
   if (type === 'charts') return (await getCharts()).songs.map((t) => t.id);
   if (type === 'track') return [id];
+  if (type === 'blend') return (await getBlend(id)).tracks.map((t) => t.id);
   return [];
 }
 function ctxFor(type, id) {
@@ -835,6 +838,7 @@ function ctxFor(type, id) {
   if (type === 'genre') return { type, id, name: id, href: `#/genre/${encodeURIComponent(id)}` };
   if (type === 'songs') return { type, id: 'all', name: 'Local files', href: '#/songs' };
   if (type === 'charts') return { type, id: country, name: `Top songs · ${COUNTRIES[country]}`, href: '#/charts' };
+  if (type === 'blend') { const b = D.blends.find((x) => x.id === id); return { type, id, name: b ? blendName(b) : 'Blend', href: `#/blend/${id}` }; }
   return null;
 }
 const albumNames = new Map(), artistNames = new Map();
@@ -951,7 +955,7 @@ const views = {
         quick.push(`<div class="quick-item" data-href="#/album/${encodeURIComponent(a.id)}">${artHtml(a.cover, '', 'album')}<span class="t">${esc(a.name)}</span><button class="big-play" data-play="album|${esc(a.id)}" data-ctx="album|${esc(a.id)}">${ico('play')}</button></div>`);
       }
       let h = `<div class="home-head"><h1 class="greeting">${greet}</h1>${countrySelect()}</div>
-        <div class="mobile-nav"><a class="chip" href="#/search">Search</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a></div>
+        <div class="mobile-nav"><a class="chip" href="#/search">Search</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a></div>
         <div class="quick">${quick.join('')}</div>`;
       const recent = recentTracks(12);
       if (recent.length) h += `<h2 class="section">Recently played</h2><div class="grid row">${recent.map((id) => songCard(T(id))).join('')}</div>`;
@@ -1303,6 +1307,7 @@ function renderSidebar() {
   const items = [
     `<div class="lib-item" data-href="#/liked" data-ctx="liked|liked" data-drop="liked">${likedArt()}<div><div class="t">Liked Songs</div><div class="s">Playlist • ${plural(D.likes.size, 'song')}</div></div></div>`,
     ...D.playlists.map((pl) => `<div class="lib-item" data-href="#/playlist/${pl.id}" data-ctx="playlist|${pl.id}" data-drop="${pl.id}">${playlistArt(pl)}<div><div class="t">${esc(pl.name)}</div><div class="s">Playlist • ${plural(pl.tracks.length, 'song')}</div></div></div>`),
+    ...D.blends.map((b) => `<div class="lib-item" data-href="#/blend/${b.id}" data-ctx="blend|${b.id}">${blendArt(b)}<div><div class="t">${esc(blendName(b))}</div><div class="s">Blend • ${b.match != null ? b.match + '% match' : plural(b.count, 'song')}</div></div></div>`),
   ];
   for (const a of recentAlbumsFromHistory(15)) {
     albumNames.set(a.id, a.name);
@@ -1391,6 +1396,7 @@ async function loadState() {
   if (!store.get('country', null) && COUNTRIES[s.country]) country = s.country;
   register(s.tracks);
   D.playlists = s.playlists; D.likesOrder = s.likes; D.likes = new Set(s.likes); D.plays = s.plays; D.history = s.history;
+  D.profile = s.profile || { name: '' }; D.blends = s.blends || [];
 }
 function renderScanStatus() {
   $('#scanStatus').textContent = D.scanning ? `Scanning files… ${D.progress.done}/${D.progress.total}` : '';

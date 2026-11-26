@@ -45,6 +45,8 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - OS media keys and lock-screen controls (Media Session API)
 - Multi-select rows (Shift/Ctrl/Cmd-click, Ctrl/Cmd+A), right-click menus
 - Works on a phone-sized screen
+- Blend: a shared playlist mixed from your taste and a friend's
+- Listen together: play in sync with a friend, phone to phone
 
 ### Keyboard shortcuts
 
@@ -62,6 +64,32 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 ## Listening on your phone (optional)
 
 By default Vybe only listens on `127.0.0.1`, so only your computer can reach it. To play from your phone on the **same home Wi‑Fi**, set `"host": "0.0.0.0"` in `config.json` (or run `HOST=0.0.0.0 npm start`). Then open `http://<your-computer's-LAN-IP>:4848` on the phone. There's no login, so don't do this on public networks.
+
+## Blend with a friend
+
+Mix your taste with a friend's into one playlist, like Spotify Blend. You each run your own Vybe; there's no shared server.
+
+1. Open **Blend**, add your name, tap **Copy code** and send the code (it starts with `VYBE-TASTE-`) to your friend in any chat app.
+2. Paste the code your friend sends you and tap **Create Blend**.
+
+The Blend starts with songs you both love, then takes turns between your favourites and theirs, and shows a taste-match percentage. It's built from your likes and what you play most, and it updates as *you* listen; to pick up changes in your friend's taste, ask them for a new code (**•••** → *Update their taste*).
+
+## Listen together
+
+Play the same songs at the same moment as a friend, each on your own Vybe. Whoever plays, pauses, skips or seeks, it happens on both phones.
+
+1. One of you opens **Listen together**, taps **Start** and sends the invite code (`VYBE-LIVE-…`) to the other.
+2. The other taps **Join**, pastes it, and sends back the reply code it shows.
+3. The first person pastes the reply and taps **Connect**.
+
+The two browsers connect directly to each other (WebRTC). Free public STUN servers from Google and Cloudflare are used only to help the phones find a route to each other; no music, codes or messages pass through them. A few things to know:
+
+- Each phone still plays through its own Vybe, so each of you needs your phone on the same Wi-Fi as your own Vybe computer (see *Listening on your phone* below).
+- Some networks block direct connections. If it won't connect, try again on a different Wi-Fi.
+- Keep the Vybe page open; reloading it ends the session.
+- Songs from your own music files can't be shared, since your friend's Vybe doesn't have them.
+
+To try both features on one computer, run a second copy with its own data: `PORT=4849 VYBE_DATA=./data-friend npm start`.
 
 ## Where your data lives
 

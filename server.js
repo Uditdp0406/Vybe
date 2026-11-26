@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createOnline } from './online.js';
 
@@ -37,7 +38,8 @@ function loadConfig() {
 }
 const config = loadConfig();
 
-const DATA_DIR = path.join(__dirname, 'data');
+// VYBE_DATA lets a second copy keep its own playlists and likes (e.g. to try Blend locally).
+const DATA_DIR = process.env.VYBE_DATA ? path.resolve(process.env.VYBE_DATA) : path.join(__dirname, 'data');
 const COVER_DIR = path.join(DATA_DIR, 'covers');
 const LIBRARY_FILE = path.join(DATA_DIR, 'library.json');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
@@ -191,8 +193,11 @@ state.playlists ||= [];
 state.likes ||= [];          // track ids
 state.plays ||= {};          // id -> count
 state.history ||= [];        // [{id, at}] most recent first
+state.profile ||= { id: crypto.randomBytes(6).toString('hex'), name: '' }; // who you are in a Blend
+state.blends ||= [];         // [{id, friendId, friendName, friendTracks, createdAt, updatedAt}]
 const online = createOnline({ dataDir: DATA_DIR, binDir: path.join(__dirname, 'bin'), defaultCountry: config.country });
 await online.loadCatalog();
+for (const b of state.blends) for (const t of b.friendTracks) online.remember(t);
 const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id)].filter(online.isOnlineId));
 const saveState = () => { online.saveCatalog(referencedIds); return writeJson(STATE_FILE, state); };
 // The client sends metadata for online tracks it references so we can show them after a restart.
@@ -258,7 +263,10 @@ app.get('/api/state', (req, res) => {
   const tracks = [...referencedIds()].map((id) => online.catalog.get(id)).filter(Boolean);
   // Region from config.json / COUNTRY, if set; the app uses it until you pick one yourself.
   const configuredCountry = (process.env.COUNTRY || existsSync(path.join(__dirname, 'config.json'))) ? config.country : null;
-  res.json({ playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks, country: configuredCountry });
+  res.json({
+    playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks, country: configuredCountry,
+    profile: state.profile, blends: state.blends.map(blendSummary),
+  });
 });
 
 // ---- online catalog
@@ -340,6 +348,148 @@ app.delete('/api/playlists/:id', (req, res) => {
   saveState();
   res.json({ ok: true });
 });
+
+// ---------- Blend: mix your taste with a friend's ----------
+// There's no shared server: each of you copies a "taste code" from your own Vybe and sends
+// it to the other (WhatsApp, anything). The code is your top songs, compressed.
+const TASTE = 'VYBE-TASTE-';
+const LIVE = 'VYBE-LIVE-';
+const pack = (prefix, obj) => prefix + zlib.deflateRawSync(Buffer.from(JSON.stringify(obj)), { level: 9 }).toString('base64url');
+function unpack(prefix, text, what) {
+  const m = String(text || '').match(new RegExp(prefix + '([A-Za-z0-9_-]+)'));
+  if (!m) throw Object.assign(new Error(`That isn't a ${what} code. It should start with ${prefix}`), { status: 400 });
+  try { return JSON.parse(zlib.inflateRawSync(Buffer.from(m[1], 'base64url'), { maxOutputLength: 256 * 1024 })); }
+  catch { throw Object.assign(new Error(`That ${what} code is incomplete. Copy the whole code and try again.`), { status: 400 }); }
+}
+const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
+const normKey = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const firstArtist = (a) => String(a || '').split(/,|&| x | and | feat\.? /i)[0];
+const songKey = (t) => normKey(t.title) + '|' + normKey(firstArtist(t.artist));
+const artistKey = (t) => normKey(firstArtist(t.artist));
+
+// Your top songs: likes count most, then how often and how recently you played them.
+function myTaste(max = 60) {
+  const score = new Map();
+  const add = (id, w) => { if (online.isOnlineId(id) && online.catalog.has(id)) score.set(id, (score.get(id) || 0) + w); };
+  state.likes.forEach((id, i) => add(id, 5 + Math.max(0, 3 - i * 0.05)));
+  for (const [id, n] of Object.entries(state.plays)) add(id, Math.min(n, 20));
+  const now = Date.now();
+  for (const h of state.history) { const days = (now - h.at) / 864e5; if (days < 30) add(h.id, 1.5 * (1 - days / 30)); }
+  return [...score].sort((a, b) => b[1] - a[1]).slice(0, max).map(([id, w]) => ({ ...online.catalog.get(id), w: Math.round(w * 10) / 10 }));
+}
+
+function weightsBy(tracks, keyFn) {
+  const m = new Map();
+  for (const t of tracks) { const k = keyFn(t); if (k) m.set(k, (m.get(k) || 0) + t.w); }
+  return m;
+}
+function cosine(a, b) {
+  let dot = 0, na = 0, nb = 0;
+  for (const [k, v] of a) { na += v * v; if (b.has(k)) dot += v * b.get(k); }
+  for (const v of b.values()) nb += v * v;
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
+}
+
+// Songs you both love first, then turns between your favourites and theirs. Songs by
+// artists the other person also likes move up.
+function computeBlend(b, size = 50) {
+  const mine = myTaste(), theirs = b.friendTracks;
+  const myArtists = weightsBy(mine, artistKey), theirArtists = weightsBy(theirs, artistKey);
+  const mySongs = new Map(mine.map((t) => [songKey(t), t])), theirSongs = new Map(theirs.map((t) => [songKey(t), t]));
+  const sharedKeys = [...mySongs.keys()].filter((k) => theirSongs.has(k));
+  const union = new Set([...mySongs.keys(), ...theirSongs.keys()]).size;
+  const jaccard = union ? sharedKeys.length / union : 0;
+  const match = mine.length && theirs.length ? Math.round(100 * Math.min(1, Math.sqrt(0.75 * cosine(myArtists, theirArtists) + 0.25 * jaccard))) : null;
+
+  const out = [], used = new Set();
+  const push = (t, from) => { const k = songKey(t); if (out.length < size && !used.has(k)) { used.add(k); out.push({ ...t, from }); } };
+  sharedKeys.sort((x, y) => (theirSongs.get(y).w + mySongs.get(y).w) - (theirSongs.get(x).w + mySongs.get(x).w))
+    .forEach((k) => push(mySongs.get(k), 'both'));
+  const boosted = (list, other) => list.map((t) => ({ t, s: t.w * (other.has(artistKey(t)) ? 1.6 : 1) })).sort((x, y) => y.s - x.s).map((x) => x.t);
+  const a = boosted(mine, theirArtists), c = boosted(theirs, myArtists);
+  for (let i = 0; out.length < size && (i < a.length || i < c.length); i++) {
+    if (a[i]) push(a[i], 'me');
+    if (c[i]) push(c[i], 'friend');
+  }
+  return {
+    id: b.id, me: state.profile.name || 'You', friend: b.friendName, match, shared: sharedKeys.length,
+    updatedAt: b.updatedAt, mineCount: mine.length, theirCount: theirs.length,
+    tracks: out.map(({ w, ...t }) => t),
+  };
+}
+function blendSummary(b) {
+  const { tracks, ...rest } = computeBlend(b);
+  return { ...rest, count: tracks.length, covers: tracks.map((t) => t.cover).filter(Boolean).slice(0, 4) };
+}
+
+app.get('/api/profile', (req, res) => res.json(state.profile));
+app.put('/api/profile', (req, res) => {
+  if (typeof req.body?.name === 'string') state.profile.name = req.body.name.trim().slice(0, 40);
+  saveState();
+  res.json(state.profile);
+});
+
+app.get('/api/taste-code', (req, res) => {
+  const top = myTaste();
+  const t = top.map((x) => [x.id, x.title, x.artist, x.artistId || '', x.albumId || '', Math.round(x.duration || 0), x.w]);
+  res.json({ code: pack(TASTE, { v: 1, p: state.profile.id, n: state.profile.name || 'A friend', at: Date.now(), t }), count: top.length });
+});
+
+app.get('/api/blends', (req, res) => res.json(state.blends.map(blendSummary)));
+
+// Add a friend's taste code (or update it, if you already have a Blend with them).
+app.post('/api/blends', wrap(async (req) => {
+  const d = unpack(TASTE, req.body?.code, 'taste');
+  if (d.v !== 1 || !Array.isArray(d.t) || typeof d.p !== 'string') throw bad("This taste code is from a different version of Vybe.");
+  if (d.p === state.profile.id) throw bad("That's your own taste code. Paste the one your friend sent you.");
+  const rows = d.t.slice(0, 100).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && /^(it|yt):[\w-]{1,40}$/.test(r[0]) && typeof r[1] === 'string');
+  if (!rows.length) throw bad('Your friend needs to like or play a few songs first, then send a new code.');
+  // Fill in artwork and album names from the catalog; keep what the code says if a song isn't found here.
+  let full = new Map();
+  try { full = await online.lookupTracks(rows.filter((r) => r[0].startsWith('it:')).map((r) => r[0]), country(req)); } catch {}
+  const friendTracks = rows.map(([id, title, artist, artistId, albumId, duration, w]) => {
+    const yt = id.startsWith('yt:') ? id.slice(3) : null;
+    const base = full.get(id) || {
+      id, online: true, title: String(title).slice(0, 200), artist: String(artist || '').slice(0, 200),
+      artistId: /^it:\d+$/.test(artistId) ? artistId : null, albumArtist: String(artist || '').slice(0, 200),
+      album: yt ? 'YouTube' : '', albumId: /^it:\d+$/.test(albumId) ? albumId : null, duration: Number(duration) || 0,
+      cover: yt ? `https://i.ytimg.com/vi/${yt}/hqdefault.jpg` : null, ...(yt ? { video: true, ytId: yt } : {}),
+    };
+    online.remember(base);
+    return { ...base, w: Math.max(0, Math.min(100, Number(w) || 1)) };
+  });
+  const friendName = String(d.n || 'Friend').trim().slice(0, 40) || 'Friend';
+  let b = state.blends.find((x) => x.friendId === d.p);
+  if (b) Object.assign(b, { friendName, friendTracks, updatedAt: Date.now() });
+  else state.blends.push(b = { id: crypto.randomUUID(), friendId: d.p, friendName, friendTracks, createdAt: Date.now(), updatedAt: Date.now() });
+  saveState();
+  return computeBlend(b);
+}));
+
+app.get('/api/blends/:id', wrap((req) => {
+  const b = state.blends.find((x) => x.id === req.params.id);
+  if (!b) throw Object.assign(new Error('Blend not found'), { status: 404 });
+  return computeBlend(b);
+}));
+
+app.delete('/api/blends/:id', (req, res) => {
+  state.blends = state.blends.filter((x) => x.id !== req.params.id);
+  saveState();
+  res.json({ ok: true });
+});
+
+// Song details a friend sent during Listen together, so this server can find and stream it.
+app.post('/api/remember', (req, res) => { absorb(req.body); res.json({ ok: true }); });
+
+// ---------- Listen together: pack/unpack the connection codes ----------
+// The phones connect to each other directly (WebRTC). To set that up, each side shows a
+// code the other pastes in. These two calls just make those codes shorter.
+app.post('/api/live/pack', (req, res) => {
+  const d = req.body?.data;
+  if (!d || typeof d !== 'object' || JSON.stringify(d).length > 20000) return res.status(400).json({ error: 'Nothing to pack' });
+  res.json({ code: pack(LIVE, d) });
+});
+app.post('/api/live/unpack', wrap((req) => ({ data: unpack(LIVE, req.body?.code, 'Listen together') })));
 
 app.listen(config.port, config.host, () => {
   const shown = config.host === '0.0.0.0' ? 'localhost' : config.host;
