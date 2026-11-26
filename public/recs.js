@@ -1,0 +1,209 @@
+// Recommendations: learns from how you listen, shows "your vibe" on Home, keeps playing
+// similar songs when the queue ends, and adds Start radio / Not interested to song menus.
+// Loaded after app.js and social.js and uses their helpers.
+
+// ---------------------------------------------------------------- learning from listening
+// For each song: how many seconds you actually listened, and whether you moved on early.
+const L = { id: null, sec: 0, last: 0, dur: 0, ended: false, remote: false, err: false };
+function sendListen(body, beacon) {
+  const payload = { ...body, meta: metaFor([body.id]) };
+  if (beacon && navigator.sendBeacon) navigator.sendBeacon('/api/listen', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+  else api('/api/listen', { method: 'POST', body: payload }).catch(() => {});
+}
+function finishListen(how) {
+  if (!L.id) return;
+  const dur = L.dur || T(L.id)?.duration || 0;
+  // Reached the end (app.js may already have moved on to the next song by the time we hear it).
+  const ended = L.ended || (dur > 0 && L.last >= dur - 2);
+  // Skipped = you moved to another song after hearing it for a bit, but before 30s / half of it.
+  // Not counted: songs that failed, or that never started (you may just have been impatient).
+  const skip = how === 'switch' && !ended && !L.err && !L.remote && L.sec >= 1 && L.sec < Math.min(30, dur * 0.5);
+  if (L.sec >= 3 || skip) sendListen({ id: L.id, sec: L.sec, dur, skip, remote: L.remote }, how === 'leave');
+  L.id = null;
+}
+window.addEventListener('vybe:load', (e) => {
+  const { id } = e.detail;
+  if (id === L.id) return;
+  finishListen('switch');
+  // A song your friend picked in Listen together isn't your taste.
+  Object.assign(L, { id, sec: 0, last: 0, dur: 0, ended: false, err: false, remote: typeof isQuiet === 'function' && !!isQuiet() });
+});
+audio.addEventListener('timeupdate', () => {
+  const t = audio.currentTime, d = t - L.last;
+  if (isFinite(audio.duration) && audio.duration) L.dur = audio.duration;
+  if (!audio.paused && d > 0 && d < 2) L.sec += d; // seeking ahead doesn't count as listening
+  L.last = t;
+});
+audio.addEventListener('seeked', () => { L.last = audio.currentTime; });
+// app.js's own 'ended' handler runs first and usually loads the next song (which already
+// recorded this one); only finish here if playback really stopped at the end.
+audio.addEventListener('ended', () => { if (!audio.ended) return; L.ended = true; finishListen('ended'); });
+audio.addEventListener('error', () => { L.err = true; });
+addEventListener('pagehide', () => finishListen('leave'));
+
+// ---------------------------------------------------------------- moods
+const MOOD_LIST = [['', 'Auto'], ['chill', 'Chill'], ['party', 'Party'], ['romantic', 'Romantic'], ['sad', 'Sad'], ['workout', 'Workout'], ['focus', 'Focus']];
+let mood = store.get('mood', '');
+const moodName = () => (MOOD_LIST.find(([m]) => m === mood) || MOOD_LIST[0])[1];
+
+// ---------------------------------------------------------------- Home: your vibe
+const recLists = new Map(); // section id -> { ids, title }
+let homeCache = null;       // { key, at, data }
+const homeKey = () => `${mood}|${P.current || ''}|${country}`;
+async function getHomeRecs(force) {
+  const key = homeKey();
+  if (!force && homeCache && homeCache.key === key && Date.now() - homeCache.at < 5 * 60 * 1000) return homeCache.data;
+  const q = new URLSearchParams({ mood });
+  if (P.current && isOnline(P.current)) q.set('current', P.current);
+  const data = await api(withCountry(`/api/recs/home?${q}`));
+  for (const s of data.sections) register(s.tracks);
+  homeCache = { key, at: Date.now(), data };
+  return data;
+}
+function recCard(sec, t, i) {
+  return `<div class="card rec-card" data-rec="${esc(sec)}" data-i="${i}" data-id="${esc(t.id)}" title="Play ${esc(t.title)}">
+    <div class="art-wrap">${artHtml(t.cover)}<button class="big-play card-play" tabindex="-1">${ico('play')}</button></div>
+    <div class="t">${esc(t.title)}</div><div class="s">${esc(t.artist)}</div></div>`;
+}
+function vibeSectionsHtml(data) {
+  if (data.learning) {
+    return `<div class="vibe-learning">${ico('note')}<div><b>Vybe is learning your vibe.</b> Play a few songs (or pick a mood above) and recommendations will show up here. Songs you play to the end, skip, like or mark "Not interested" all teach it.</div></div>`;
+  }
+  return data.sections.filter((s) => s.tracks.length).map((s) => {
+    recLists.set(s.id, { ids: s.tracks.map((t) => t.id), title: s.title });
+    return `<h2 class="section"><span>${esc(s.title)}</span><button class="pill-btn small" data-rec-play="${esc(s.id)}">${ico('play')} Play</button></h2>
+      ${s.sub ? `<p class="sec-sub">${esc(s.sub)}</p>` : ''}
+      <div class="grid row">${s.tracks.map((t, i) => recCard(s.id, t, i)).join('')}</div>`;
+  }).join('');
+}
+async function renderVibeHome(force) {
+  const box = $('#vibeHome');
+  if (!box) return;
+  box.innerHTML = `<div class="vibe-moods" role="radiogroup" aria-label="Mood">${MOOD_LIST.map(([m, label]) =>
+    `<button class="chip ${m === mood ? 'active' : ''}" data-mood="${m}" role="radio" aria-checked="${m === mood}">${label}</button>`).join('')}</div>
+    <div id="vibeSections"><h2 class="section">${mood ? `${esc(moodName())} for you` : 'Your vibe'}</h2><div class="vibe-loading"><div class="spinner"></div><span>Finding songs for your vibe…</span></div></div>`;
+  try {
+    const data = await getHomeRecs(force);
+    const el = $('#vibeSections');
+    if (el) el.innerHTML = vibeSectionsHtml(data);
+    updatePlayingMarks();
+  } catch (e) {
+    const el = $('#vibeSections');
+    if (el) el.innerHTML = `<p class="sec-sub">Couldn't load recommendations: ${esc(e.message)}</p>`;
+  }
+}
+window.renderVibeHome = renderVibeHome;
+
+const recCtx = (sec) => ({ type: 'vibe', id: sec, name: recLists.get(sec)?.title || 'Your vibe', href: '#/' });
+view.addEventListener('click', (e) => {
+  const m = e.target.closest('[data-mood]');
+  if (m) { mood = m.dataset.mood; store.set('mood', mood); return renderVibeHome(); }
+  const sp = e.target.closest('[data-rec-play]');
+  if (sp) { const l = recLists.get(sp.dataset.recPlay); if (l) playList(l.ids, P.shuffle ? -1 : 0, recCtx(sp.dataset.recPlay)); return; }
+  const c = e.target.closest('.rec-card');
+  if (c) {
+    const l = recLists.get(c.dataset.rec);
+    if (!l) return;
+    if (P.current === c.dataset.id) { if (audio.paused) audio.play().catch(() => {}); return; }
+    playList(l.ids, +c.dataset.i, recCtx(c.dataset.rec));
+  }
+});
+view.addEventListener('contextmenu', (e) => {
+  const c = e.target.closest('.rec-card');
+  if (!c) return;
+  e.preventDefault();
+  trackMenu([c.dataset.id], e.clientX, e.clientY);
+});
+let recHover = null;
+view.addEventListener('pointerover', (e) => {
+  const c = e.target.closest('.rec-card');
+  clearTimeout(recHover);
+  if (c) recHover = setTimeout(() => warm(c.dataset.id), 250);
+});
+
+// ---------------------------------------------------------------- autoplay & radio
+let autoplayOn = store.get('autoplay', true);
+let extending = null;
+function radioSeed() {
+  if (P.current && isOnline(P.current)) return P.current;
+  for (let i = P.pos; i >= 0; i--) { const id = P.list[P.order[i]]; if (isOnline(id)) return id; }
+  return D.history.find((h) => isOnline(h.id))?.id || null;
+}
+async function fetchRadio(seed, exclude) {
+  const r = await api(withCountry('/api/recs/radio'), { method: 'POST', body: { seed, mood, exclude, meta: metaFor([seed]) } });
+  register(r.tracks);
+  return r.tracks.map((t) => t.id);
+}
+// Add similar songs to the end of the queue (once the last song in it is playing).
+function extendQueue() {
+  if (extending) return extending;
+  const seed = radioSeed();
+  if (!seed) return Promise.resolve(false);
+  const exclude = [...new Set([...P.list, ...P.manual, ...D.history.slice(0, 60).map((h) => h.id)])];
+  extending = fetchRadio(seed, exclude).then((ids) => {
+    ids = ids.filter((id) => !P.list.includes(id));
+    if (!ids.length) return false;
+    const start = P.list.length;
+    P.list.push(...ids);
+    P.order.push(...ids.map((_, k) => start + k));
+    P.ctx = { type: 'autoplay', id: seed, name: `Autoplay · songs like ${T(seed)?.title || 'this'}`, href: null };
+    renderQueue(); savePlayer();
+    if (!audio.paused) prefetchNext();
+    return true;
+  }).catch(() => false).finally(() => { extending = null; });
+  return extending;
+}
+const shouldExtend = () => autoplayOn && P.repeat === 'off' && P.current && !upcomingId() && !window.vybeFollowing?.();
+audio.addEventListener('playing', () => { if (shouldExtend()) extendQueue(); });
+// Called by next() when nothing is left to play.
+window.vybeAutoplay = () => {
+  if (!autoplayOn || window.vybeFollowing?.() || !radioSeed()) return false;
+  setLoading(true);
+  extendQueue().then((added) => {
+    setLoading(false);
+    if (added && upcomingId()) next();
+    else { audio.pause(); toast('Nothing more to autoplay right now'); }
+  });
+  return true;
+};
+
+async function startRadio(id) {
+  const t = T(id);
+  toast(`Starting ${t?.title || 'song'} radio…`);
+  try {
+    const ids = await fetchRadio(id, D.history.slice(0, 30).map((h) => h.id));
+    const ctx = { type: 'radio', id, name: `${t?.title || 'Song'} Radio`, href: null };
+    if (P.current === id) {
+      // keep the song playing; replace what comes after it
+      P.list = [id, ...ids]; P.order = P.list.map((_, i) => i); P.pos = 0; P.ctx = ctx; P.fromManual = false;
+      renderQueue(); savePlayer(); prefetchNext();
+    } else playList([id, ...ids], 0, ctx);
+  } catch (e) { toast("Couldn't start radio: " + e.message, 3500); }
+}
+async function notInterested(t) {
+  await api(`/api/dislikes/${encodeURIComponent(t.id)}`, { method: 'PUT', body: { on: true, meta: metaFor([t.id]) } }).catch(() => {});
+  toast(`Got it. Vybe won't suggest "${t.title}" again.`);
+  homeCache = null;
+  if (P.current === t.id) next();
+  else {
+    // drop it from what's coming up
+    const at = P.list.indexOf(t.id);
+    if (at > -1) { const k = P.order.indexOf(at); if (k > P.pos) P.order.splice(k, 1); }
+    P.manual = P.manual.filter((x) => x !== t.id);
+    renderQueue();
+  }
+  $$(`.rec-card[data-id="${CSS.escape(t.id)}"]`).forEach((c) => c.remove());
+}
+window.vybeTrackMenuExtra = (t) => (isOnline(t.id) ? ['-', { text: 'Start radio', fn: () => startRadio(t.id) }, { text: 'Not interested', fn: () => notInterested(t) }] : []);
+
+// Autoplay switch in the queue panel
+const apToggle = document.createElement('label');
+apToggle.className = 'ap-toggle';
+apToggle.title = 'When your queue ends, keep playing similar songs';
+apToggle.innerHTML = `<span>Autoplay</span><input type="checkbox" id="autoplayToggle" ${autoplayOn ? 'checked' : ''}><span class="switch"></span>`;
+$('.queue-head').insertBefore(apToggle, $('#closeQueue'));
+$('#autoplayToggle').onchange = (e) => {
+  autoplayOn = e.target.checked; store.set('autoplay', autoplayOn);
+  toast(autoplayOn ? 'Autoplay on: similar songs play when your queue ends' : 'Autoplay off');
+  if (shouldExtend() && !audio.paused) extendQueue();
+};

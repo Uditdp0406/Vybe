@@ -325,3 +325,23 @@ h3.disc svg { width: 18px; height: 18px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 .live-on { border: 1px solid rgba(30,215,96,.35); }
+
+/* ---------- recommendations ---------- */
+.vibe-moods { display: flex; gap: 8px; flex-wrap: wrap; margin: 28px 0 0; }
+.vibe-moods .chip { cursor: pointer; }
+h2.section .pill-btn { display: inline-flex; align-items: center; gap: 4px; }
+h2.section .pill-btn svg { width: 16px; height: 16px; }
+.sec-sub { color: var(--muted); margin: -8px 0 14px; font-size: 13px; }
+.vibe-loading { display: flex; align-items: center; gap: 12px; color: var(--muted); padding: 24px 0; }
+.vibe-loading .spinner { width: 24px; height: 24px; border-width: 3px; }
+.vibe-learning { display: flex; gap: 14px; align-items: center; background: var(--panel-2); border-radius: var(--radius); padding: 16px 20px; margin-top: 16px; color: var(--muted); }
+.vibe-learning svg { width: 32px; height: 32px; color: var(--accent); }
+.vibe-learning b { color: var(--text); }
+.rec-card { cursor: pointer; }
+.ap-toggle { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; margin-right: 8px; font-size: 13px; color: var(--muted); cursor: pointer; user-select: none; }
+.ap-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+.ap-toggle .switch { width: 32px; height: 18px; border-radius: 999px; background: #535353; position: relative; transition: background .15s; }
+.ap-toggle .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.ap-toggle input:checked + .switch { background: var(--accent); }
+.ap-toggle input:checked + .switch::after { transform: translateX(14px); }
+.ap-toggle input:focus-visible + .switch { outline: 2px solid #fff; outline-offset: 2px; }

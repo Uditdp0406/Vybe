@@ -455,19 +455,66 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     return JSON.parse(r.out);
   }
 
-  const cleanChannel = (s) => String(s || '').replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
-  function mapVideo(e) {
-    let title = e.title || 'Unknown', artistName = cleanChannel(e.channel || e.uploader);
-    if (e.track && e.artist) { title = e.track; artistName = e.artist.split(',')[0]; }
-    else {
-      const m = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
-      if (m) { artistName = m[1].trim(); title = m[2].trim(); }
-      title = title.replace(/\s*[([](official|lyric|lyrics|audio|video|music video|visualizer|hd|4k|hq)[^)\]]*[)\]]/gi, '').trim() || e.title;
+  const LABEL = /(t-?series|zee music|sony ?music|saregama|\byrf\b|yash raj|tips (official|music|films)|speed records|white hill|desi music factory|eros now|venus (movies|music)|times music|shemaroo|universal music|warner music|aditya music|lahari|think music|7clouds|trap nation|proximity|chill nation|mrsuicidesheep|vibe guide|vevo|\blyrics?\b|\blyrical\b|\brecords\b|\bmovies\b|\bfilms\b)/i;
+  const FILM_LABEL = /(t-?series|zee music|sony ?music|saregama|\byrf\b|yash raj|tips (official|music|films)|speed records|white hill|eros now|venus|times music|shemaroo|aditya music|lahari|think music|excel movies)/i;
+  const cleanChannel = (s) => String(s || '').replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').replace(/\s+official$/i, '').trim();
+
+  // Artists Vybe already knows (from the catalog), to tell "Artist - Song" from "Song - Movie".
+  let known = { size: -1, set: new Set() };
+  function knownArtists() {
+    if (known.size !== catalog.size) {
+      const s = new Set();
+      for (const t of catalog.values()) if (!t.video) for (const a of String(t.artist || '').split(/,|&/)) { const k = norm(a); if (k.length > 2) s.add(k); }
+      known = { size: catalog.size, set: s };
     }
+    return known.set;
+  }
+  const isArtist = (s) => String(s || '').split(/,|&| x /i).some((a) => knownArtists().has(norm(a)));
+
+  // Turn YouTube titles like 'Dunki: O Maahi (Full Video) | Shah Rukh Khan | Pritam | Arijit Singh'
+  // or 'LYRICAL: Kaise Hua | Kabir Singh' into a song title, artist and (sometimes) album.
+  const NOISE = /\b(official|full|lyric(al|s)?|audio|video|song|music video|visuali[sz]er|hd|4k|hq|with lyrics|title track|from)\b/i;
+  const NOISE_TAIL = /(\s+(full|official|lyric(al|s)?|video|audio|song|songs|hd|4k|8k|hq|with|lyrics|music|visuali[sz]er))+\s*$/i;
+  function parseVideoTitle(raw, channel) {
+    let t = String(raw || '').replace(/[“”]/g, '"')
+      // the same noise in Hindi script: "(पूरा वीडियो गाना)" = full video song, "एचडी" = HD
+      .replace(/[([]?\s*(पूरा|पूर्ण)\s*(वीडियो)?\s*(गाना|सांग)\s*[)\]]?|एचडी|लिरिकल/g, ' ').replace(/।+/g, ' | ');
+    t = t.replace(/\s*[([]([^)\]]*)[)\]]/g, (m, inner) => (NOISE.test(inner) ? ' ' : m));
+    t = t.replace(/\p{Extended_Pictographic}/gu, '').replace(/^((lyrical|lyrics|full video|full song|video song|video|audio|lyric video|\d+k(\/\d+k)?|hd)\s*[:\-–]\s*)+/i, '');
+    const parts = t.split(/\s*[|｜]\s*/).map((s) => s.trim()).filter(Boolean);
+    let head = (parts[0] || t).replace(NOISE_TAIL, '').replace(/[\s\-–—:]+$/, '').trim();
+    head = head.replace(/^"([^"]+)"\s*/, '$1 ').replace(NOISE_TAIL, '').trim();
+    let title = head, artist = null, album = null;
+    const ch = cleanChannel(channel);
+    const dash = head.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    if (dash) {
+      // Film labels (T-Series, Zee, Sony…) write "Song - Movie | Actors | Singer";
+      // most other uploads write "Artist - Song".
+      const [l, r] = [dash[1].trim(), dash[2].trim()];
+      const filmStyle = FILM_LABEL.test(ch) || parts.length > 2;
+      if ((isArtist(l) && !isArtist(r)) || (/,|&/.test(l) && !/,|&/.test(r))) { artist = l; title = r; }
+      else if (isArtist(r) && !isArtist(l)) { artist = r; title = l; }
+      else if (filmStyle) { title = l; album = r; }
+      else { artist = l; title = r; }
+    } else {
+      const colon = head.match(/^([^:]{2,40}):\s+(.+)$/);
+      if (colon) { album = colon[1].trim(); title = colon[2].trim(); }
+    }
+    title = title.replace(/[([]\s*[)\]]/g, '').replace(/\s*['"]+\s*$/, '').replace(/^\s*['"]+/, '').replace(/^"([^"]+)"$/, '$1').replace(/\s+(ft|feat|featuring)\.?\s.+$/i, '').replace(/\s{2,}/g, ' ').trim();
+    if (!artist) artist = parts.slice(1).flatMap((p) => p.split(/,|&/)).map((s) => s.trim()).find(isArtist) || ch;
+    return { title: title || String(raw || 'Unknown'), artist, album };
+  }
+
+  function mapVideo(e) {
+    let title = e.title || 'Unknown', artistName = cleanChannel(e.channel || e.uploader), album = null;
+    if (e.track && e.artist) { title = e.track; artistName = e.artist.split(',')[0]; }
+    else ({ title, artist: artistName, album } = parseVideoTitle(e.title, e.channel || e.uploader));
     return {
       id: 'yt:' + e.id, online: true, video: true,
+      // A record label or curator channel isn't the artist; don't learn taste from it.
+      ...(LABEL.test(artistName) ? { label: true } : {}),
       title, artist: artistName, artistId: null, albumArtist: artistName,
-      album: 'YouTube', albumId: null, year: e.upload_date ? Number(String(e.upload_date).slice(0, 4)) : null,
+      album: album || 'YouTube', albumId: null, year: e.upload_date ? Number(String(e.upload_date).slice(0, 4)) : null,
       genre: null, duration: e.duration || 0, cover: ytThumb(e.id), ytId: e.id,
       channel: e.channel || e.uploader || null, views: e.view_count || null,
     };
@@ -480,7 +527,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   async function ytSearchPage(q) {
     const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAQ%253D%253D&hl=en`;
     const res = await fetch(url, {
-      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'SOCS=CAI' },
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'SOCS=CAI; PREF=hl=en&gl=US' },
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error('YouTube search HTTP ' + res.status);
@@ -508,6 +555,29 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     } catch (e) { log.warn('  YouTube page search failed, using yt-dlp:', e.message); }
     const j = await ytJson(['--flat-playlist', `ytsearch${n}:${q}`], 30000);
     return (j.entries || []).filter((e) => e.id);
+  }
+
+  // YouTube's "Mix" for a video: ~25 songs people play together with it. This is where
+  // Vybe's sense of a song's vibe comes from. About 1 second, cached for half a day.
+  async function ytMix(videoId) {
+    const key = 'mix:' + videoId;
+    const hit = apiCache.get(key);
+    if (hit) return hit;
+    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&list=RD${encodeURIComponent(videoId)}&hl=en`, {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'SOCS=CAI; PREF=hl=en&gl=US' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error('YouTube mix HTTP ' + res.status);
+    const m = (await res.text()).match(/var ytInitialData = (\{.*?\});<\/script>/s);
+    if (!m) throw new Error('YouTube mix page changed');
+    const items = JSON.parse(m[1]).contents?.twoColumnWatchNextResults?.playlist?.playlist?.contents || [];
+    const vids = items.map((x) => x.playlistPanelVideoRenderer).filter((v) => v?.videoId).map((v) => ({
+      id: v.videoId,
+      title: v.title?.simpleText || (v.title?.runs || []).map((r) => r.text).join(''),
+      channel: v.longBylineText?.runs?.[0]?.text || v.shortBylineText?.runs?.[0]?.text || null,
+      duration: hms(v.lengthText?.simpleText),
+    })).filter((e) => e.id !== videoId && e.duration && e.duration >= 90 && e.duration <= 12 * 60);
+    return apiCache.set(key, vids.map((e) => remember(mapVideo(e))), 12 * 3600 * 1000);
   }
 
   async function searchYouTube(q) {
@@ -649,6 +719,6 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   return {
     loadCatalog, saveCatalog, remember, isOnlineId, catalog,
     search, searchYouTube, album, artist, artistImage, charts, getTrack, lookupTracks,
-    resolve, stream, ensureYtdlp,
+    resolve, stream, ensureYtdlp, ytMix, findVideoId, BAD,
   };
 }

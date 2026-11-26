@@ -45,6 +45,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - OS media keys and lock-screen controls (Media Session API)
 - Multi-select rows (Shift/Ctrl/Cmd-click, Ctrl/Cmd+A), right-click menus
 - Works on a phone-sized screen
+- Recommendations from your listening, steerable by mood; autoplay and song radio
 - Blend: a shared playlist mixed from your taste and a friend's
 - Listen together: play in sync with a friend, phone to phone
 
@@ -64,6 +65,23 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 ## Listening on your phone (optional)
 
 By default Vybe only listens on `127.0.0.1`, so only your computer can reach it. To play from your phone on the **same home Wi‑Fi**, set `"host": "0.0.0.0"` in `config.json` (or run `HOST=0.0.0.0 npm start`). Then open `http://<your-computer's-LAN-IP>:4848` on the phone. There's no login, so don't do this on public networks.
+
+## Recommendations that follow your vibe
+
+Home shows **Your vibe right now** (or *Your evening vibe*, etc.), **Because you played …** and **Discover something new**. Tap a mood (Chill, Party, Romantic, Sad, Workout, Focus) to steer them; **Auto** goes by your listening alone.
+
+What Vybe learns from, all kept in `data/state.json` on your computer:
+
+- songs you play to the end (it likes those) and songs you skip within the first 30 seconds (it learns from those too)
+- likes, and **Not interested** in a song's ••• menu (it won't suggest that song again, and goes easier on that artist)
+- what you play at different times of day (night, morning, afternoon, evening)
+- what you've played in the last hour or so, so suggestions follow your current mood
+
+Recent listening counts more than old listening. Songs your friend picks during *Listen together* don't count as your taste.
+
+New songs come from YouTube Mixes (songs people play together, which captures mood and energy much better than genre tags), your favourite artists' popular songs, and, for a mood, searches like "<artist you like> chill songs". Compilations, live versions, covers and remixes are filtered out unless your mood asks for them.
+
+**Autoplay:** when your queue runs out, Vybe keeps playing similar songs. Turn it off with the switch in the Queue panel. You can also start a **radio** from any song's ••• menu.
 
 ## Blend with a friend
 

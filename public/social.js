@@ -255,12 +255,13 @@ function localChange() {
   LIVE.leader = true;
   sendState();
 }
-window.onVybeLoad = (id) => {
+window.addEventListener('vybe:load', (e) => {
+  const { id } = e.detail;
   if (!liveConnected()) return;
   // Picking a different song here while the friend's choice is still loading: yours wins.
   if (LIVE.awaiting && id !== LIVE.awaiting) { LIVE.awaiting = null; LIVE.holding = false; LIVE.quietUntil = 0; }
   if (!isQuiet()) setTimeout(localChange, 0);
-};
+});
 audio.addEventListener('error', () => { LIVE.awaiting = null; });
 audio.addEventListener('play', localChange);
 audio.addEventListener('pause', () => { if (!audio.ended) localChange(); });

@@ -11,6 +11,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createOnline } from './online.js';
+import { createRecommender, songKey, artistKey, firstArtist } from './recommend.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -198,8 +199,9 @@ state.blends ||= [];         // [{id, friendId, friendName, friendTracks, create
 const online = createOnline({ dataDir: DATA_DIR, binDir: path.join(__dirname, 'bin'), defaultCountry: config.country });
 await online.loadCatalog();
 for (const b of state.blends) for (const t of b.friendTracks) online.remember(t);
-const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id)].filter(online.isOnlineId));
+const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id), ...recs.referenced()].filter(online.isOnlineId));
 const saveState = () => { online.saveCatalog(referencedIds); return writeJson(STATE_FILE, state); };
+const recs = createRecommender({ online, state, save: () => saveState() });
 // The client sends metadata for online tracks it references so we can show them after a restart.
 function absorb(body) {
   for (const t of Array.isArray(body?.meta) ? body.meta.slice(0, 2000) : []) {
@@ -349,6 +351,29 @@ app.delete('/api/playlists/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- recommendations ----------
+// How long you listened to a song, and whether you skipped it. Sent when a song ends or
+// you move on. This is what Vybe learns your vibe from.
+app.post('/api/listen', (req, res) => {
+  absorb(req.body);
+  recs.recordListen(req.body);
+  res.json({ ok: true });
+});
+app.put('/api/dislikes/:id', (req, res) => {
+  absorb(req.body);
+  recs.setDislike(req.params.id, !!req.body?.on);
+  res.json({ ok: true });
+});
+app.get('/api/recs/home', wrap((req) => recs.home({ country: country(req), mood: req.query.mood, current: req.query.current || null })));
+app.get('/api/recs/moods', (req, res) => res.json(recs.moods));
+// Songs to keep playing after a song: for Start radio and autoplay when the queue runs out.
+app.post('/api/recs/radio', wrap(async (req) => {
+  const b = req.body || {};
+  absorb(b);
+  const exclude = Array.isArray(b.exclude) ? b.exclude.slice(0, 500).map(String) : [];
+  return { tracks: await recs.radio({ seed: String(b.seed || ''), mood: b.mood, country: country(req), exclude }) };
+}));
+
 // ---------- Blend: mix your taste with a friend's ----------
 // There's no shared server: each of you copies a "taste code" from your own Vybe and sends
 // it to the other (WhatsApp, anything). The code is your top songs, compressed.
@@ -362,10 +387,6 @@ function unpack(prefix, text, what) {
   catch { throw Object.assign(new Error(`That ${what} code is incomplete. Copy the whole code and try again.`), { status: 400 }); }
 }
 const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
-const normKey = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const firstArtist = (a) => String(a || '').split(/,|&| x | and | feat\.? /i)[0];
-const songKey = (t) => normKey(t.title) + '|' + normKey(firstArtist(t.artist));
-const artistKey = (t) => normKey(firstArtist(t.artist));
 
 // Your top songs: likes count most, then how often and how recently you played them.
 function myTaste(max = 60) {

@@ -234,7 +234,7 @@ function load(id, autoplay = true, startAt = 0) {
   if (autoplay) audio.play().catch(() => {});
   updateNowPlaying();
   savePlayer();
-  window.onVybeLoad?.(id);
+  window.dispatchEvent(new CustomEvent('vybe:load', { detail: { id } }));
 }
 function upcomingId() {
   if (P.manual.length) return P.manual[0];
@@ -256,6 +256,7 @@ function next(auto = false) {
     P.pos = 0;
     return load(P.list[P.order[0]]);
   }
+  if (window.vybeAutoplay?.(auto)) return; // queue ran out: keep going with similar songs
   audio.pause();
   if (auto) audio.currentTime = 0;
 }
@@ -601,6 +602,7 @@ function trackMenu(ids, x, y, { playlist } = {}) {
     if (albumHref(one)) items.push({ text: 'Go to album', fn: () => { location.hash = albumHref(one); } });
     if (one.ytId || one.id.startsWith('yt:')) items.push({ text: 'Open on YouTube', fn: () => window.open(`https://www.youtube.com/watch?v=${one.ytId || one.id.slice(3)}`, '_blank', 'noopener') });
     if (!isOnline(one.id)) items.push({ text: 'Show file info', fn: () => toast(`${one.codec || ''}${one.bitrate ? ' · ' + one.bitrate + ' kbps' : ''} · ${fmt(one.duration)}${one.year ? ' · ' + one.year : ''}`) });
+    items.push(...(window.vybeTrackMenuExtra?.(one) || []));
   } else {
     items.push({ text: `Like all ${ids.length}`, fn: () => ids.forEach((id) => toggleLike(id, true)) });
   }
@@ -956,7 +958,9 @@ const views = {
       }
       let h = `<div class="home-head"><h1 class="greeting">${greet}</h1>${countrySelect()}</div>
         <div class="mobile-nav"><a class="chip" href="#/search">Search</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a></div>
-        <div class="quick">${quick.join('')}</div>`;
+        <div class="quick">${quick.join('')}</div>
+        <div id="vibeHome"></div>`;
+      after(() => window.renderVibeHome?.());
       const recent = recentTracks(12);
       if (recent.length) h += `<h2 class="section">Recently played</h2><div class="grid row">${recent.map((id) => songCard(T(id))).join('')}</div>`;
       if (ch.error) h += `<div class="empty small">${ico('wifiOff')}<h3>Charts unavailable</h3><p>${esc(ch.error.message)}</p></div>`;
