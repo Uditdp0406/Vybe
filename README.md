@@ -1,10 +1,16 @@
 # Vybe
 
-A personal, Spotify-style music player for **your own music files**. It runs on your computer only: there's no account, no cloud and nothing to deploy.
+A personal, Spotify-style music player that runs on your own computer. Search any song, open any artist or album, see what's trending, then press play.
+
+- **Catalog** (search, charts, albums, artists, artwork) comes from Apple's free public iTunes/Apple Music data.
+- **Audio** is pulled from YouTube on demand: when you press play, the server uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) to find the best-matching upload for that song (preferring official audio and skipping live, cover and remix versions) and streams it to the player.
+- Optionally, your own music files are mixed in too (see *Local files* below).
+
+It's for personal use: there's no account, no cloud and nothing to deploy. Note that streaming from YouTube this way is against YouTube's Terms of Service, so keep it to yourself.
 
 ## Quick start
 
-You need [Node.js](https://nodejs.org) 18 or newer.
+You need [Node.js](https://nodejs.org) 18 or newer and an internet connection.
 
 ```bash
 npm install
@@ -13,27 +19,26 @@ npm start
 
 Open **http://localhost:4848**.
 
-## Adding music
+On first start Vybe downloads the `yt-dlp` program into `bin/` (one time, about 30 MB) and keeps it updated daily, because YouTube changes often. If you'd rather use your own copy, set `YTDLP_PATH=/path/to/yt-dlp`.
 
-Copy your files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM) into the `music/` folder, then click **Rescan**. Any folder layout works. `Artist/Album/01 Song.mp3` gives the nicest result.
+Pick your country with the dropdown on Home: it controls the charts and which catalog you search. You can also set a default with `"country": "IN"` in `config.json` (copy `config.example.json`).
 
-To use a folder you already have (like `~/Music`) instead of copying:
+### If a song won't play
 
-```bash
-cp config.example.json config.json   # then edit "musicDirs"
-```
+- The first play of a song takes a few seconds while it's matched on YouTube. After that it's cached, and the next song in the queue is prepared in advance.
+- If it keeps failing, yt-dlp is probably out of date: delete the `bin/` folder and restart Vybe to fetch the latest version.
+- Wrong version of a song? Right-click it and choose **Open on YouTube** to see what was matched. The *From YouTube* section of search lets you play an exact upload.
 
-or set it for one run: `MUSIC_DIR=~/Music npm start` (separate several folders with `:` on macOS/Linux, `;` on Windows).
+## Local files (optional)
 
-- Titles, artists, albums, track numbers and genres come from the files' tags. Untagged files fall back to the file name (`Artist - Title.mp3`) and folder name.
-- Album art comes from the embedded cover, or from `cover.jpg` / `folder.jpg` in the album folder.
-- Rescans are incremental, so only new or changed files are read again.
+You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM). Put them in the `music/` folder, or point `musicDirs` in `config.json` at existing folders, then click **Rescan files**. They show up under **Local files** and in search.
 
 ## Features
 
-- Home with recently played, top tracks, recently added, favourite artists and Rediscover
-- Album, artist, genre, Songs (sortable) and Liked Songs pages
-- Search across songs, artists, albums and playlists, plus browse-by-genre
+- Home with top songs and popular albums for your country, recently played, your top tracks and playlists
+- Search across songs, artists and albums (plus raw YouTube results), with browse categories
+- Artist pages (popular songs, albums, singles and EPs) and album pages
+- Liked Songs, plus local Songs, Albums and Artists views
 - Playlists: create, rename, describe, delete, drag songs onto them in the sidebar, drag to reorder
 - Queue panel, *Play next* and *Add to queue*, shuffle, repeat all / repeat one
 - Remembers your queue, position, volume, shuffle and repeat between sessions
@@ -60,4 +65,4 @@ By default Vybe only listens on `127.0.0.1`, so only your computer can reach it.
 
 ## Where your data lives
 
-Playlists, likes, play counts and the library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan.
+Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan.

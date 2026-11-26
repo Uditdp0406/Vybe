@@ -1,0 +1,491 @@
+// Online catalog + playback.
+//
+//  • Catalog (search, charts, albums, artists, artwork) comes from Apple's public
+//    iTunes Search API and Apple Music RSS charts — free, no key needed.
+//  • Audio comes from YouTube: when you press play, yt-dlp finds the best matching
+//    upload for that song and the server streams its audio to the player.
+//
+// Everything here is for personal, local use.
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { existsSync, createWriteStream } from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+const ITUNES = process.env.ITUNES_BASE || 'https://itunes.apple.com';
+const RSS = process.env.RSS_BASE || 'https://rss.applemarketingtools.com';
+const APPLE_MUSIC = process.env.APPLE_MUSIC_BASE || 'https://music.apple.com';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+
+// ------------------------------------------------------------------ small utils
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const norm = (s) => String(s || '').toLowerCase()
+  .normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  .replace(/\(.*?\)|\[.*?\]/g, ' ')
+  .replace(/feat\.?|ft\.?|featuring/g, ' ')
+  .replace(/[^a-z0-9ऀ-ॿ぀-ヿ一-鿿가-힯]+/g, ' ')
+  .trim();
+const ytThumb = (id) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+const art = (u, size = 600) => (u ? u.replace(/\/\d+x\d+[a-z]*\.(jpg|jpeg|png|webp)$/i, `/${size}x${size}bb.jpg`) : null);
+
+class TTLCache {
+  constructor(ttlMs, max = 500) { this.ttl = ttlMs; this.max = max; this.m = new Map(); }
+  get(k) { const e = this.m.get(k); if (!e) return undefined; if (Date.now() > e.exp) { this.m.delete(k); return undefined; } return e.v; }
+  set(k, v, ttl = this.ttl) { this.m.delete(k); this.m.set(k, { v, exp: Date.now() + ttl }); if (this.m.size > this.max) this.m.delete(this.m.keys().next().value); return v; }
+}
+
+async function getJson(url, { timeout = 12000, headers = {} } = {}) {
+  const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers }, signal: AbortSignal.timeout(timeout) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+  return res.json();
+}
+
+export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = console }) {
+  const CATALOG_FILE = path.join(dataDir, 'catalog.json');
+  const catalog = new Map();       // id -> track metadata (online tracks we've seen)
+  const apiCache = new TTLCache(30 * 60 * 1000);
+  const streamCache = new TTLCache(5 * 60 * 60 * 1000, 300); // ytId -> { url, headers, mime, size }
+  const inflight = new Map();
+
+  // ---------------------------------------------------------------- catalog persistence
+  async function loadCatalog() {
+    try {
+      const obj = JSON.parse(await fs.readFile(CATALOG_FILE, 'utf8'));
+      for (const t of obj.tracks || []) catalog.set(t.id, t);
+    } catch {}
+  }
+  let saveTimer = null;
+  function saveCatalog(referencedIds) {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      const keep = [];
+      for (const id of referencedIds()) { const t = catalog.get(id); if (t) keep.push(t); }
+      const tmp = CATALOG_FILE + '.tmp';
+      await fs.writeFile(tmp, JSON.stringify({ tracks: keep }));
+      await fs.rename(tmp, CATALOG_FILE);
+    }, 500);
+  }
+  const remember = (t) => { if (t?.id) { const old = catalog.get(t.id); catalog.set(t.id, old ? { ...old, ...t, ytId: t.ytId || old.ytId } : t); } return t; };
+  const isOnlineId = (id) => /^(it|yt):/.test(id);
+
+  // ---------------------------------------------------------------- iTunes mapping
+  function mapSong(r) {
+    return remember({
+      id: 'it:' + r.trackId,
+      online: true,
+      title: r.trackName,
+      artist: r.artistName,
+      artistId: r.artistId ? 'it:' + r.artistId : null,
+      albumArtist: r.collectionArtistName || r.artistName,
+      album: r.collectionName || r.trackName,
+      albumId: r.collectionId ? 'it:' + r.collectionId : null,
+      year: r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : null,
+      genre: r.primaryGenreName || null,
+      trackNo: r.trackNumber || null,
+      discNo: r.discNumber || null,
+      duration: (r.trackTimeMillis || 0) / 1000,
+      cover: art(r.artworkUrl100),
+      explicit: r.trackExplicitness === 'explicit',
+    });
+  }
+  const mapAlbum = (r) => ({
+    id: 'it:' + r.collectionId,
+    name: r.collectionName,
+    artist: r.artistName,
+    artistId: r.artistId ? 'it:' + r.artistId : null,
+    year: r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : null,
+    releaseDate: r.releaseDate || null,
+    cover: art(r.artworkUrl100),
+    trackCount: r.trackCount || 0,
+    genre: r.primaryGenreName || null,
+    explicit: r.collectionExplicitness === 'explicit',
+  });
+  const mapArtist = (r) => ({ id: 'it:' + r.artistId, name: r.artistName, genre: r.primaryGenreName || null });
+
+  async function itunes(endpoint, params, ttl) {
+    const qs = new URLSearchParams(params).toString();
+    const key = endpoint + '?' + qs;
+    const hit = apiCache.get(key);
+    if (hit) return hit;
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return apiCache.set(key, await getJson(`${ITUNES}/${endpoint}?${qs}`), ttl); }
+      catch (e) { lastErr = e; if (!/HTTP (403|429|5\d\d)/.test(e.message)) break; await sleep(700 * (attempt + 1)); }
+    }
+    throw lastErr;
+  }
+  const cc = (c) => (/^[a-z]{2}$/i.test(c || '') ? c.toUpperCase() : defaultCountry);
+
+  // de-duplicate clean/explicit twins and remasters with identical names
+  function dedupeAlbums(albums) {
+    const seen = new Map();
+    for (const a of albums) {
+      const k = norm(a.name) + '|' + norm(a.artist);
+      const prev = seen.get(k);
+      if (!prev || (a.explicit && !prev.explicit)) seen.set(k, a);
+    }
+    return [...seen.values()];
+  }
+  function dedupeSongs(songs) {
+    const seen = new Map();
+    for (const s of songs) {
+      const k = norm(s.title) + '|' + norm(s.artist);
+      const prev = seen.get(k);
+      if (!prev || (s.explicit && !prev.explicit && norm(prev.album) === norm(s.album))) seen.set(k, s);
+    }
+    return [...seen.values()];
+  }
+
+  // ---------------------------------------------------------------- catalog API
+  async function search(q, country) {
+    const c = cc(country);
+    const base = { term: q, media: 'music', country: c };
+    const [songs, albums, artists] = await Promise.allSettled([
+      itunes('search', { ...base, entity: 'song', limit: 40 }),
+      itunes('search', { ...base, entity: 'album', limit: 20 }),
+      itunes('search', { ...base, entity: 'musicArtist', limit: 8 }),
+    ]);
+    if (songs.status === 'rejected' && albums.status === 'rejected') throw songs.reason;
+    const S = songs.status === 'fulfilled' ? dedupeSongs(songs.value.results.filter((r) => r.kind === 'song').map(mapSong)) : [];
+    const A = albums.status === 'fulfilled' ? dedupeAlbums(albums.value.results.map(mapAlbum)) : [];
+    const R = artists.status === 'fulfilled' ? artists.value.results.map(mapArtist) : [];
+    // give artists a picture: their own image (scraped lazily by the client) with album art as fallback
+    for (const ar of R) ar.cover = (A.find((a) => a.artistId === ar.id) || S.find((s) => s.artistId === ar.id))?.cover || null;
+    return { songs: S, albums: A, artists: R };
+  }
+
+  async function lookupTracks(ids, country) {
+    const out = new Map();
+    const numeric = ids.map((id) => String(id).replace(/^it:/, '')).filter((x) => /^\d+$/.test(x));
+    for (let i = 0; i < numeric.length; i += 50) {
+      const chunk = numeric.slice(i, i + 50);
+      const r = await itunes('lookup', { id: chunk.join(','), country: cc(country), entity: 'song' }, 6 * 3600 * 1000);
+      for (const x of r.results) if (x.wrapperType === 'track') out.set('it:' + x.trackId, mapSong(x));
+    }
+    return out;
+  }
+
+  async function album(id, country) {
+    const num = String(id).replace(/^it:/, '');
+    const r = await itunes('lookup', { id: num, entity: 'song', country: cc(country), limit: 200 }, 6 * 3600 * 1000);
+    const head = r.results.find((x) => x.wrapperType === 'collection');
+    if (!head) throw Object.assign(new Error('Album not found'), { status: 404 });
+    const tracks = r.results.filter((x) => x.wrapperType === 'track' && x.kind === 'song').map(mapSong)
+      .sort((a, b) => (a.discNo || 1) - (b.discNo || 1) || (a.trackNo || 0) - (b.trackNo || 0));
+    return { album: { ...mapAlbum(head), copyright: head.copyright || null }, tracks };
+  }
+
+  async function artist(id, country) {
+    const num = String(id).replace(/^it:/, '');
+    const c = cc(country);
+    const [albumsRes, songsRes] = await Promise.all([
+      itunes('lookup', { id: num, entity: 'album', country: c, limit: 200 }, 6 * 3600 * 1000),
+      itunes('lookup', { id: num, entity: 'song', country: c, limit: 200 }, 6 * 3600 * 1000),
+    ]);
+    const head = albumsRes.results.find((x) => x.wrapperType === 'artist') || songsRes.results.find((x) => x.wrapperType === 'artist');
+    if (!head) throw Object.assign(new Error('Artist not found'), { status: 404 });
+    const info = mapArtist(head);
+    const albums = dedupeAlbums(albumsRes.results.filter((x) => x.wrapperType === 'collection').map(mapAlbum))
+      .sort((a, b) => String(b.releaseDate).localeCompare(String(a.releaseDate)));
+    // "Popular": search by artist name ranks by popularity; keep only this artist's songs.
+    let popular = [];
+    try {
+      const s = await itunes('search', { term: info.name, entity: 'song', attribute: 'artistTerm', media: 'music', country: c, limit: 60 });
+      popular = dedupeSongs(s.results.filter((x) => String(x.artistId) === num).map(mapSong));
+    } catch {}
+    if (popular.length < 5) popular = dedupeSongs([...popular, ...songsRes.results.filter((x) => x.wrapperType === 'track').map(mapSong)]);
+    info.cover = albums[0]?.cover || popular[0]?.cover || null;
+    return {
+      artist: info,
+      popular: popular.slice(0, 20),
+      albums: albums.filter((a) => a.trackCount > 3 || /album/i.test(a.name)),
+      singles: albums.filter((a) => !(a.trackCount > 3 || /album/i.test(a.name))),
+    };
+  }
+
+  async function artistImage(id, country) {
+    const num = String(id).replace(/^it:/, '');
+    const key = 'artistimg:' + num;
+    const hit = apiCache.get(key);
+    if (hit !== undefined) return hit;
+    try {
+      const res = await fetch(`${APPLE_MUSIC}/${cc(country).toLowerCase()}/artist/${num}`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) });
+      const html = await res.text();
+      const m = html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i);
+      let url = m ? m[1] : null;
+      if (url && /\/image\/thumb\//.test(url) && !/\/gen\//.test(url)) url = url.replace(/\/\d+x\d+[a-z]*\.(png|jpg|jpeg|webp)$/i, '/600x600cc.jpg');
+      else url = null;
+      return apiCache.set(key, url, 24 * 3600 * 1000);
+    } catch { return apiCache.set(key, null, 10 * 60 * 1000); }
+  }
+
+  async function charts(country) {
+    const c = cc(country);
+    const key = 'charts:' + c;
+    const hit = apiCache.get(key);
+    if (hit) return hit;
+    const feed = (kind, n) => getJson(`${RSS}/api/v2/${c.toLowerCase()}/music/most-played/${n}/${kind}.json`).then((j) => j.feed.results);
+    const [songFeed, albumFeed] = await Promise.allSettled([feed('songs', 50), feed('albums', 25)]);
+    let songs = [];
+    if (songFeed.status === 'fulfilled') {
+      const ids = songFeed.value.map((r) => r.id);
+      let full = new Map();
+      try { full = await lookupTracks(ids, c); } catch {}
+      songs = songFeed.value.map((r) => full.get('it:' + r.id) || remember({
+        id: 'it:' + r.id, online: true, title: r.name, artist: r.artistName, artistId: r.artistId ? 'it:' + r.artistId : null,
+        albumArtist: r.artistName, album: r.name, albumId: null, year: r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : null,
+        genre: r.genres?.[0]?.name || null, duration: 0, cover: art(r.artworkUrl100),
+      }));
+    }
+    const albums = albumFeed.status === 'fulfilled' ? albumFeed.value.map((r) => ({
+      id: 'it:' + r.id, name: r.name, artist: r.artistName, artistId: r.artistId ? 'it:' + r.artistId : null,
+      year: r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : null, cover: art(r.artworkUrl100),
+    })) : [];
+    if (!songs.length && !albums.length) throw songFeed.reason || new Error('Charts unavailable');
+    return apiCache.set(key, { country: c, songs, albums }, 60 * 60 * 1000);
+  }
+
+  async function getTrack(id, country) {
+    if (catalog.has(id)) return catalog.get(id);
+    if (id.startsWith('it:')) {
+      const m = await lookupTracks([id], country);
+      if (m.has(id)) return m.get(id);
+    }
+    if (id.startsWith('yt:')) {
+      const info = await ytJson([`https://www.youtube.com/watch?v=${id.slice(3)}`, '--skip-download', '--no-playlist']);
+      return remember(mapVideo(info));
+    }
+    throw Object.assign(new Error('Unknown track'), { status: 404 });
+  }
+
+  // ---------------------------------------------------------------- yt-dlp
+  const ASSET = process.platform === 'win32' ? 'yt-dlp.exe'
+    : process.platform === 'darwin' ? 'yt-dlp_macos'
+    : process.arch === 'arm64' ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux';
+  const LOCAL_BIN = path.join(binDir, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+  let ytdlpReady = null;
+  let jsRuntimeFlag = true;
+
+  function ensureYtdlp() {
+    if (process.env.YTDLP_PATH) return Promise.resolve(process.env.YTDLP_PATH);
+    if (ytdlpReady) return ytdlpReady;
+    ytdlpReady = (async () => {
+      if (existsSync(LOCAL_BIN)) { selfUpdate(); return LOCAL_BIN; }
+      await fs.mkdir(binDir, { recursive: true });
+      const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${ASSET}`;
+      log.log(`  Downloading yt-dlp (one-time) from ${url} …`);
+      try {
+        const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(180000) });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const tmp = LOCAL_BIN + '.download';
+        await pipeline(Readable.fromWeb(res.body), createWriteStream(tmp));
+        await fs.chmod(tmp, 0o755);
+        await fs.rename(tmp, LOCAL_BIN);
+        await fs.writeFile(path.join(binDir, '.last-update'), String(Date.now()));
+        log.log('  yt-dlp ready.');
+        return LOCAL_BIN;
+      } catch (e) {
+        log.warn(`  Could not download yt-dlp (${e.message}). Trying "yt-dlp" from your PATH.`);
+        ytdlpReady = null;
+        return 'yt-dlp';
+      }
+    })();
+    return ytdlpReady;
+  }
+
+  // YouTube changes often; keep yt-dlp fresh (at most once a day).
+  async function selfUpdate() {
+    const stamp = path.join(binDir, '.last-update');
+    let last = 0;
+    try { last = Number(await fs.readFile(stamp, 'utf8')) || 0; } catch {}
+    if (Date.now() - last < 24 * 3600 * 1000) return;
+    await fs.writeFile(stamp, String(Date.now())).catch(() => {});
+    const p = spawn(LOCAL_BIN, ['-U'], { stdio: 'ignore' });
+    p.on('error', () => {});
+  }
+
+  function run(bin, args, timeout) {
+    return new Promise((resolve, reject) => {
+      const p = spawn(bin, args, { windowsHide: true });
+      let out = '', err = '';
+      const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('yt-dlp timed out')); }, timeout);
+      p.stdout.on('data', (d) => { out += d; });
+      p.stderr.on('data', (d) => { err += d; });
+      p.on('error', (e) => { clearTimeout(timer); reject(e.code === 'ENOENT' ? new Error('yt-dlp is not installed and could not be downloaded') : e); });
+      p.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err }); });
+    });
+  }
+
+  async function ytJson(args, timeout = 45000) {
+    const bin = await ensureYtdlp();
+    const common = ['-J', '--no-warnings', '--no-progress'];
+    // Newer yt-dlp needs a JavaScript runtime for YouTube; Node is right here.
+    const js = jsRuntimeFlag ? ['--js-runtimes', `node:${process.execPath}`] : [];
+    let r = await run(bin, [...common, ...js, ...args], timeout);
+    if (r.code !== 0 && jsRuntimeFlag && /no such option|unrecognized arguments/i.test(r.err)) {
+      jsRuntimeFlag = false;
+      r = await run(bin, [...common, ...args], timeout);
+    }
+    if (r.code !== 0) {
+      const msg = (r.err.split('\n').find((l) => l.startsWith('ERROR')) || r.err.trim().split('\n').pop() || 'yt-dlp failed').replace(/^ERROR:\s*/, '');
+      throw new Error(msg.slice(0, 300));
+    }
+    return JSON.parse(r.out);
+  }
+
+  const cleanChannel = (s) => String(s || '').replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
+  function mapVideo(e) {
+    let title = e.title || 'Unknown', artistName = cleanChannel(e.channel || e.uploader);
+    if (e.track && e.artist) { title = e.track; artistName = e.artist.split(',')[0]; }
+    else {
+      const m = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+      if (m) { artistName = m[1].trim(); title = m[2].trim(); }
+      title = title.replace(/\s*[([](official|lyric|lyrics|audio|video|music video|visualizer|hd|4k|hq)[^)\]]*[)\]]/gi, '').trim() || e.title;
+    }
+    return {
+      id: 'yt:' + e.id, online: true, video: true,
+      title, artist: artistName, artistId: null, albumArtist: artistName,
+      album: 'YouTube', albumId: null, year: e.upload_date ? Number(String(e.upload_date).slice(0, 4)) : null,
+      genre: null, duration: e.duration || 0, cover: ytThumb(e.id), ytId: e.id,
+      channel: e.channel || e.uploader || null, views: e.view_count || null,
+    };
+  }
+
+  async function searchYouTube(q) {
+    const key = 'yts:' + q.toLowerCase();
+    const hit = apiCache.get(key);
+    if (hit) return hit;
+    const j = await ytJson(['--flat-playlist', `ytsearch15:${q}`], 30000);
+    const vids = (j.entries || []).filter((e) => e.id && e.duration && e.duration < 20 * 60).map((e) => remember(mapVideo(e)));
+    return apiCache.set(key, vids);
+  }
+
+  const BAD = ['live', 'cover', 'karaoke', 'instrumental', 'remix', '8d', 'slowed', 'sped up', 'reverb', 'nightcore', 'reaction', 'tutorial', 'piano', 'guitar', 'bass boosted', 'mashup', 'lesson', 'loop', '1 hour', 'extended'];
+  function scoreVideo(e, t) {
+    let s = 0;
+    const vt = norm(e.title), ch = norm(e.channel || e.uploader), title = norm(t.title);
+    if (t.duration && e.duration) {
+      const d = Math.abs(e.duration - t.duration);
+      s += d <= 3 ? 45 : d <= 8 ? 30 : d <= 20 ? 8 : d <= 45 ? -15 : -45;
+    }
+    if (title && vt.includes(title)) s += 30; else s -= 25;
+    const firstArtist = norm(String(t.artist).split(/,|&| x | and /i)[0]);
+    if (firstArtist && (ch.includes(firstArtist) || vt.includes(firstArtist))) s += 20;
+    if (/ - topic$/i.test(e.channel || e.uploader || '')) s += 18;
+    if (/vevo/i.test(e.channel || '')) s += 8;
+    if (/official (audio|video|music video)|audio/i.test(e.title || '')) s += 6;
+    const orig = norm(`${t.title} ${t.album}`);
+    for (const w of BAD) if (vt.includes(w) && !orig.includes(w)) s -= 35;
+    if (e.view_count) s += Math.min(12, Math.log10(e.view_count + 1) * 1.5);
+    return s;
+  }
+
+  async function findVideoId(t) {
+    if (t.ytId) return t.ytId;
+    const q = `${String(t.artist).split(',')[0]} - ${t.title}`;
+    const j = await ytJson(['--flat-playlist', `ytsearch8:${q} audio`], 30000);
+    const entries = (j.entries || []).filter((e) => e.id);
+    if (!entries.length) throw new Error('No YouTube match found');
+    entries.sort((a, b) => scoreVideo(b, t) - scoreVideo(a, t));
+    t.ytId = entries[0].id;
+    remember(t);
+    return t.ytId;
+  }
+
+  async function streamInfo(ytId) {
+    const hit = streamCache.get(ytId);
+    if (hit) return hit;
+    const j = await ytJson(['-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best', '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`]);
+    const f = j.url ? j : (j.requested_formats || [])[0];
+    if (!f?.url) throw new Error('No playable audio stream');
+    const ext = f.ext || j.ext;
+    const info = {
+      url: f.url,
+      headers: f.http_headers || j.http_headers || {},
+      mime: ext === 'm4a' || ext === 'mp4' ? 'audio/mp4' : ext === 'webm' ? 'audio/webm' : ext === 'mp3' ? 'audio/mpeg' : 'application/octet-stream',
+      size: f.filesize || f.filesize_approx || null,
+      duration: j.duration || null,
+    };
+    // googlevideo URLs carry an expiry; refresh a little early
+    let ttl = 5 * 3600 * 1000;
+    const exp = Number(new URL(f.url).searchParams.get('expire'));
+    if (exp) ttl = Math.max(60000, exp * 1000 - Date.now() - 10 * 60 * 1000);
+    return streamCache.set(ytId, info, ttl);
+  }
+
+  // Resolve a track id to a playable stream (deduped, so prefetch + play share work).
+  function resolve(id, country) {
+    if (inflight.has(id)) return inflight.get(id);
+    const p = (async () => {
+      const t = await getTrack(id, country);
+      const ytId = id.startsWith('yt:') ? id.slice(3) : await findVideoId(t);
+      return { track: t, ytId, stream: await streamInfo(ytId) };
+    })().finally(() => inflight.delete(id));
+    inflight.set(id, p);
+    return p;
+  }
+
+  // ---------------------------------------------------------------- streaming proxy
+  const CHUNK = Number(process.env.STREAM_CHUNK) || 8 * 1024 * 1024; // YouTube throttles huge single range requests; fetch in chunks.
+
+  async function pipeStream(req, res, s) {
+    const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+    const start = m && m[1] ? Number(m[1]) : 0;
+    const wantEnd = m && m[2] ? Number(m[2]) : null;
+    const ac = new AbortController();
+    res.on('close', () => ac.abort());
+
+    const get = (a, b) => fetch(s.url, { headers: { ...s.headers, 'User-Agent': s.headers['User-Agent'] || UA, Range: `bytes=${a}-${b}` }, signal: ac.signal });
+    let firstEnd = start + CHUNK - 1;
+    if (wantEnd != null) firstEnd = Math.min(firstEnd, wantEnd);
+    const up = await get(start, firstEnd);
+    if (up.status === 403 || up.status === 410 || up.status === 404) { up.body?.cancel(); const e = new Error('stream expired'); e.expired = true; throw e; }
+    if (up.status !== 206 && up.status !== 200) { up.body?.cancel(); throw new Error('Upstream HTTP ' + up.status); }
+
+    if (up.status === 200) { // server ignored range — just pass it through
+      res.status(200).set({ 'Content-Type': s.mime, 'Accept-Ranges': 'none', 'Cache-Control': 'no-store' });
+      if (up.headers.get('content-length')) res.set('Content-Length', up.headers.get('content-length'));
+      return pipeline(Readable.fromWeb(up.body), res).catch(() => {});
+    }
+    const total = Number((up.headers.get('content-range') || '').split('/')[1]) || s.size;
+    const end = wantEnd != null ? Math.min(wantEnd, total - 1) : total - 1;
+    res.status(m ? 206 : 200).set({
+      'Content-Type': s.mime,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'Content-Length': String(end - start + 1),
+      ...(m ? { 'Content-Range': `bytes ${start}-${end}/${total}` } : {}),
+    });
+    try {
+      for await (const c of Readable.fromWeb(up.body)) if (!res.write(c)) await new Promise((r) => res.once('drain', r));
+      let pos = firstEnd + 1;
+      while (pos <= end && !res.destroyed) {
+        const b = Math.min(end, pos + CHUNK - 1);
+        const r = await get(pos, b);
+        if (!r.ok) throw new Error('Upstream HTTP ' + r.status);
+        for await (const c of Readable.fromWeb(r.body)) if (!res.write(c)) await new Promise((r2) => res.once('drain', r2));
+        pos = b + 1;
+      }
+      res.end();
+    } catch { res.destroy(); }
+  }
+
+  async function stream(req, res, id, country) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { ytId, stream: s } = await resolve(id, country);
+      try { return await pipeStream(req, res, s); }
+      catch (e) {
+        if (e.expired && attempt === 0) { streamCache.m.delete(ytId); continue; }
+        throw e;
+      }
+    }
+  }
+
+  return {
+    loadCatalog, saveCatalog, remember, isOnlineId, catalog,
+    search, searchYouTube, album, artist, artistImage, charts, getTrack, lookupTracks,
+    resolve, stream, ensureYtdlp,
+  };
+}

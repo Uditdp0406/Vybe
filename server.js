@@ -9,6 +9,7 @@ import fs from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createOnline } from './online.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,6 +31,8 @@ function loadConfig() {
     port: Number(process.env.PORT || file.port || 4848),
     // 127.0.0.1 = only this computer. Use 0.0.0.0 to reach it from your phone on home Wi‑Fi.
     host: process.env.HOST || file.host || '127.0.0.1',
+    // Default region for charts/search (the UI can override it).
+    country: (process.env.COUNTRY || file.country || 'US').toUpperCase(),
   };
 }
 const config = loadConfig();
@@ -188,7 +191,20 @@ state.playlists ||= [];
 state.likes ||= [];          // track ids
 state.plays ||= {};          // id -> count
 state.history ||= [];        // [{id, at}] most recent first
-const saveState = () => writeJson(STATE_FILE, state);
+const online = createOnline({ dataDir: DATA_DIR, binDir: path.join(__dirname, 'bin'), defaultCountry: config.country });
+await online.loadCatalog();
+const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id)].filter(online.isOnlineId));
+const saveState = () => { online.saveCatalog(referencedIds); return writeJson(STATE_FILE, state); };
+// The client sends metadata for online tracks it references so we can show them after a restart.
+function absorb(body) {
+  for (const t of Array.isArray(body?.meta) ? body.meta.slice(0, 2000) : []) {
+    if (t && typeof t.id === 'string' && online.isOnlineId(t.id) && typeof t.title === 'string') online.remember({ ...t, online: true });
+  }
+}
+const wrap = (fn) => async (req, res) => {
+  try { res.json(await fn(req, res)); }
+  catch (e) { if (!res.headersSent) res.status(e.status || 502).json({ error: e.message }); }
+};
 
 // ---------- http ----------
 const app = express();
@@ -212,7 +228,15 @@ app.post('/api/rescan', async (req, res) => {
   res.json({ ok: true, count: Object.keys(library.tracks).length });
 });
 
-app.get('/api/stream/:id', (req, res) => {
+app.get('/api/stream/:id', async (req, res) => {
+  if (online.isOnlineId(req.params.id)) {
+    try { await online.stream(req, res, req.params.id, req.query.country); }
+    catch (e) {
+      console.warn('Stream failed for', req.params.id, '-', e.message);
+      if (!res.headersSent) res.status(502).json({ error: e.message });
+    }
+    return;
+  }
   const t = library.tracks[req.params.id];
   if (!t) return res.sendStatus(404);
   const type = AUDIO_TYPES[path.extname(t.path).toLowerCase()];
@@ -231,11 +255,40 @@ app.get('/api/cover/:id', (req, res) => {
 });
 
 app.get('/api/state', (req, res) => {
-  res.json({ playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100) });
+  const tracks = [...referencedIds()].map((id) => online.catalog.get(id)).filter(Boolean);
+  res.json({ playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks });
 });
+
+// ---- online catalog
+const country = (req) => req.query.country;
+app.get('/api/search', wrap(async (req) => {
+  const q = String(req.query.q || '').trim().slice(0, 200);
+  if (!q) return { songs: [], albums: [], artists: [] };
+  return online.search(q, country(req));
+}));
+app.get('/api/search/youtube', wrap(async (req) => {
+  const q = String(req.query.q || '').trim().slice(0, 200);
+  return q ? { videos: await online.searchYouTube(q) } : { videos: [] };
+}));
+app.get('/api/charts', wrap((req) => online.charts(country(req))));
+app.get('/api/album/:id', wrap((req) => online.album(req.params.id, country(req))));
+app.get('/api/artist/:id', wrap((req) => online.artist(req.params.id, country(req))));
+app.get('/api/artist/:id/image', async (req, res) => {
+  const url = await online.artistImage(req.params.id, country(req));
+  if (!url) return res.sendStatus(404);
+  res.set('Cache-Control', 'public, max-age=86400').redirect(url);
+});
+app.get('/api/track/:id', wrap((req) => online.getTrack(req.params.id, country(req))));
+// Resolve ahead of time so the next song starts instantly.
+app.post('/api/prepare/:id', wrap(async (req) => {
+  if (!online.isOnlineId(req.params.id)) return { ok: true };
+  const r = await online.resolve(req.params.id, country(req));
+  return { ok: true, ytId: r.ytId };
+}));
 
 app.put('/api/likes/:id', (req, res) => {
   const { id } = req.params;
+  absorb(req.body);
   const liked = !!req.body?.liked;
   state.likes = state.likes.filter((x) => x !== id);
   if (liked) state.likes.unshift(id);
@@ -245,7 +298,8 @@ app.put('/api/likes/:id', (req, res) => {
 
 app.post('/api/played/:id', (req, res) => {
   const { id } = req.params;
-  if (!library.tracks[id]) return res.sendStatus(404);
+  absorb(req.body);
+  if (!library.tracks[id] && !online.catalog.has(id)) return res.sendStatus(404);
   state.plays[id] = (state.plays[id] || 0) + 1;
   state.history.unshift({ id, at: Date.now() });
   state.history = state.history.slice(0, 500);
@@ -254,6 +308,7 @@ app.post('/api/played/:id', (req, res) => {
 });
 
 app.post('/api/playlists', (req, res) => {
+  absorb(req.body);
   const pl = {
     id: crypto.randomUUID(),
     name: String(req.body?.name || 'My Playlist').slice(0, 120),
@@ -270,6 +325,7 @@ app.put('/api/playlists/:id', (req, res) => {
   const pl = state.playlists.find((p) => p.id === req.params.id);
   if (!pl) return res.sendStatus(404);
   const b = req.body || {};
+  absorb(b);
   if (typeof b.name === 'string') pl.name = b.name.slice(0, 120);
   if (typeof b.description === 'string') pl.description = b.description.slice(0, 500);
   if (Array.isArray(b.tracks)) pl.tracks = b.tracks.map(String);
@@ -288,6 +344,7 @@ app.listen(config.port, config.host, () => {
   console.log(`\n  Vybe is playing at http://${shown}:${config.port}\n`);
   console.log('  Music folders:');
   for (const d of config.musicDirs) console.log('   •', d, existsSync(d) ? '' : '(not found!)');
-  console.log('');
+  console.log(`  Region: ${config.country}  (change in the app, or "country" in config.json)\n`);
   scanLibrary();
+  online.ensureYtdlp().catch(() => {});
 });

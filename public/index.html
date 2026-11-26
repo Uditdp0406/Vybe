@@ -22,9 +22,9 @@
           <button class="icon-btn" id="newPlaylistBtn" title="Create playlist"><svg viewBox="0 0 24 24"><path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg></button>
         </div>
         <div class="chips">
-          <a class="chip" href="#/songs" data-route="songs">Songs</a>
-          <a class="chip" href="#/albums" data-route="albums">Albums</a>
-          <a class="chip" href="#/artists" data-route="artists">Artists</a>
+          <a class="chip" href="#/charts" data-route="charts">Charts</a>
+          <a class="chip" href="#/playlists" data-route="playlists">Playlists</a>
+          <a class="chip" href="#/songs" data-route="songs">Local files</a>
         </div>
         <div class="lib-list" id="libList"></div>
       </div>
@@ -38,11 +38,11 @@
         </div>
         <div class="search-box" id="searchBox" hidden>
           <svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 0 1 5.96 12.05l4.25 4.24-1.42 1.42-4.24-4.25A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg>
-          <input id="searchInput" type="search" placeholder="What do you want to listen to?" autocomplete="off" />
+          <input id="searchInput" type="search" placeholder="What do you want to listen to?" enterkeyhint="search" autocomplete="off" />
         </div>
         <div class="top-right">
           <span class="scan-status" id="scanStatus"></span>
-          <button class="pill-btn" id="rescanBtn" title="Rescan music folder">Rescan</button>
+          <button class="pill-btn ghost small" id="rescanBtn" title="Rescan your local music folder">Rescan files</button>
         </div>
       </header>
       <div class="view" id="view"></div>
