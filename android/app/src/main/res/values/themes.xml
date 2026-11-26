@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vybe_bg">#0B0A1A</color>
+    <color name="vybe_pink">#FF4F9A</color>
+    <color name="vybe_orange">#FFA244</color>
+    <style name="Theme.Vybe" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/vybe_bg</item>
+        <item name="android:statusBarColor">@color/vybe_bg</item>
+        <item name="android:navigationBarColor">@color/vybe_bg</item>
+        <item name="android:colorAccent">@color/vybe_pink</item>
+    </style>
+</resources>

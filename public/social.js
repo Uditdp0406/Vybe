@@ -22,10 +22,12 @@ async function copyOrShare(text, btn) {
   if (await copyText(text)) { toast('Copied. Paste it in a chat to your friend.'); if (btn) { btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = 'Copy code'; }, 2000); } }
   else toast('Could not copy. Select the code and copy it by hand.', 3500);
 }
-const shareBtn = (id) => (navigator.share ? `<button class="pill-btn ghost" id="${id}">Share…</button>` : '');
+// In the Android app, Share opens the phone's share sheet (WhatsApp, Messages…).
+const canShare = () => !!(window.VybeAndroid?.share || navigator.share);
+const shareBtn = (id) => (canShare() ? `<button class="pill-btn ghost" id="${id}">Share…</button>` : '');
 function bindShare(id, getText) {
   const b = $('#' + id);
-  if (b) b.onclick = () => navigator.share({ text: getText() }).catch(() => {});
+  if (b) b.onclick = () => (window.VybeAndroid?.share ? window.VybeAndroid.share(getText()) : navigator.share({ text: getText() }).catch(() => {}));
 }
 const initial = (name) => (String(name || '?').trim()[0] || '?').toUpperCase();
 const myName = () => D.profile?.name || '';

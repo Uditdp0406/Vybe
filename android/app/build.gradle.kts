@@ -1,0 +1,73 @@
+// Vybe for Android: Vybe's own Node server (via nodejs-mobile) + NewPipe's extractor in place
+// of yt-dlp + the same web UI in a full-screen WebView, with a media notification.
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+val repoRoot = rootDir.parentFile                       // the Vybe repo
+// nodejs-mobile (bin/<abi>/libnode.so + include/), kept outside the repo because it's large:
+// set VYBE_LIBNODE, or unpack it to %LOCALAPPDATA%/vybe-build/libnode (or android/app/libnode).
+val nodeMobile = listOfNotNull(
+    System.getenv("VYBE_LIBNODE")?.let(::File),
+    System.getenv("LOCALAPPDATA")?.let { File(it, "vybe-build/libnode") },
+    file("libnode"),
+).firstOrNull { File(it, "include/node/node.h").exists() }
+    ?: error("nodejs-mobile not found: unpack nodejs-mobile-v18.20.4-android.zip and set VYBE_LIBNODE to that folder")
+
+android {
+    namespace = "app.vybe"
+    compileSdk = 35
+    ndkVersion = "27.2.12479018"
+
+    defaultConfig {
+        applicationId = "app.vybe.player"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_shared", "-DNODE_DIR=${nodeMobile.absolutePath.replace('\\', '/')}") } }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.4" // 3.22 from the SDK needs the Visual C++ runtime on Windows
+            // CMake's working files go next to the other build output, outside the repo/OneDrive.
+            buildStagingDirectory = layout.buildDirectory.dir("cxx").get().asFile
+        }
+    }
+    sourceSets["main"].jniLibs.srcDir(File(nodeMobile, "bin"))
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true // NewPipeExtractor uses newer Java APIs
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildTypes {
+        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
+    }
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        resources { excludes += listOf("META-INF/*.kotlin_module", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*") }
+    }
+}
+
+dependencies {
+    implementation(project(":extractor"))
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.media:media:1.7.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.3")
+}
+
+// Pack Vybe's server (the same files you run on a computer) into one zip in the app's
+// assets. The app unpacks it on first launch and after updates.
+val packNodeProject by tasks.registering(Zip::class) {
+    from(repoRoot) {
+        include("server.js", "online.js", "recommend.js", "lyrics.js", "package.json", "public/**", "node_modules/**")
+    }
+    archiveFileName.set("nodejs-project.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("generated/node-assets"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/node-assets"))
+tasks.named("preBuild") { dependsOn(packNodeProject) }

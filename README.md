@@ -122,6 +122,27 @@ The two browsers connect directly to each other (WebRTC). Free public STUN serve
 
 To try both features on one computer, run a second copy with its own data: `PORT=4849 VYBE_DATA=./data-friend npm start`.
 
+## Android app (no computer needed)
+
+`android/` builds Vybe as a standalone Android app: the phone runs everything itself.
+
+- **Vybe's own server** runs inside the app on Node.js for Android ([nodejs-mobile](https://github.com/nodejs-mobile/nodejs-mobile)), so search, recommendations, Blend, Listen together and lyrics all work the same.
+- **yt-dlp is replaced by [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** (the library behind the NewPipe app), which finds the audio for each song. `online.js` uses it whenever `VYBE_EXTRACTOR` is set.
+- **The same UI** runs full screen, with play/pause/next/previous in the notification, on the lock screen and on headphones, and keeps playing with the screen off.
+
+To install, copy `dist/Vybe-1.0.apk` to your phone, open it, and allow installing from that app when Android asks. Your likes, playlists and listening history on the phone are separate from the ones on your computer.
+
+To build it yourself you need JDK 17, the Android SDK (platform 35, build-tools 35, NDK 27.2.12479018, CMake 3.31.4) and [nodejs-mobile-v18.20.4-android.zip](https://github.com/nodejs-mobile/nodejs-mobile/releases/tag/v18.20.4) unpacked to `%LOCALAPPDATA%\vybe-build\libnode` (or set `VYBE_LIBNODE`). Run `npm install` in the repo first, then:
+
+```bash
+cd android
+gradle :app:assembleRelease
+```
+
+The extractor can also run on a computer for testing: `gradle :extractor:run --args="4900"`, then start Vybe with `VYBE_EXTRACTOR=http://127.0.0.1:4900`.
+
+The APK is signed with this computer's Android debug key, so updates must be built on the same computer (or uninstall first). Playing your own music files isn't set up in the app yet.
+
 ## Where your data lives
 
 Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan. `data/mixes.json`, `streams.json`, `resolved.json` and `lyrics.json` are only caches (YouTube Mixes, audio links, which YouTube upload is which catalog song, and lyrics); deleting them is safe.

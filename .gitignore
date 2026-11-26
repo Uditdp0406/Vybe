@@ -10,3 +10,6 @@ config.json
 
 # yt-dlp is downloaded here automatically on first run
 bin/
+
+# Built Android app
+dist/

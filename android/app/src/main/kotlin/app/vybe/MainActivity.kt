@@ -1,0 +1,137 @@
+package app.vybe
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+/** The whole Vybe UI, full screen, loaded from the server running inside the app. */
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+    private val main = Handler(Looper.getMainLooper())
+    private val home = "http://127.0.0.1:${NodeRunner.PORT}/"
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        instance = this
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        PlayerService.start(this)
+
+        web = WebView(this).apply {
+            setBackgroundColor(BG)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false // songs a friend starts in Listen together
+            settings.allowFileAccess = false
+            // Keep the page (and the music) running at full priority when the screen is off.
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            addJavascriptInterface(Bridge(), "VybeAndroid")
+            webViewClient = object : WebViewClient() {
+                // Links to other sites (YouTube, LRCLIB…) open in the browser.
+                override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                    if (req.url.host == "127.0.0.1") return false
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, req.url)) }
+                    return true
+                }
+            }
+        }
+        setContentView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // Android 15 draws apps edge to edge: keep Vybe clear of the status bar, the gesture
+        // bar and the keyboard.
+        if (Build.VERSION.SDK_INT >= 30) {
+            web.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                WindowInsets.CONSUMED
+            }
+        }
+        web.loadDataWithBaseURL(null, splash("Starting Vybe…"), "text/html", "utf-8", null)
+        waitForServer()
+    }
+
+    /** Node takes a second or two to start (longer on the very first launch). */
+    private fun waitForServer(tries: Int = 0) {
+        thread {
+            val up = runCatching {
+                (URL(home + "api/profile").openConnection() as HttpURLConnection).run {
+                    connectTimeout = 500
+                    readTimeout = 1500
+                    responseCode == 200
+                }
+            }.getOrDefault(false)
+            main.post {
+                when {
+                    up -> web.loadUrl(home)
+                    tries < 120 -> main.postDelayed({ waitForServer(tries + 1) }, 500)
+                    else -> web.loadDataWithBaseURL(null, splash("Vybe couldn't start. Close it from recent apps and open it again."), "text/html", "utf-8", null)
+                }
+            }
+        }
+    }
+
+    /** Media buttons in the notification → the player in the page. */
+    fun remote(cmd: String) {
+        main.post { web.evaluateJavascript("window.vybeRemote && window.vybeRemote(${JSONObject.quote(cmd)})", null) }
+    }
+
+    @Deprecated("Back goes back inside Vybe first")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        web.destroy()
+        super.onDestroy()
+    }
+
+    /** What the page can ask of the app. */
+    inner class Bridge {
+        @JavascriptInterface
+        fun nowPlaying(json: String) {
+            val j = JSONObject(json)
+            PlayerService.instance?.update(
+                j.optString("title"), j.optString("artist"), j.optString("cover").takeIf { it.isNotBlank() },
+                j.optBoolean("playing"), j.optDouble("duration", 0.0), j.optDouble("position", 0.0)
+            )
+        }
+
+        /** Share a Blend or Listen together code through WhatsApp, Messages, etc. */
+        @JavascriptInterface
+        fun share(text: String) {
+            main.post {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Send code"))
+            }
+        }
+    }
+
+    companion object {
+        @Volatile var instance: MainActivity? = null
+        private val BG = Color.parseColor("#0b0a1a")
+        private fun splash(text: String) =
+            "<html><body style=\"margin:0;height:100vh;display:grid;place-items:center;background:#0b0a1a;color:#bab4da;font-family:sans-serif\">" +
+                "<div style=\"text-align:center\"><div style=\"width:64px;height:64px;margin:0 auto 16px;border-radius:20px;" +
+                "background:linear-gradient(135deg,#ff4f9a,#ffa244)\"></div>$text</div></body></html>"
+    }
+}

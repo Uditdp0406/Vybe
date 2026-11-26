@@ -3,7 +3,10 @@
 // to the web UI in ./public. Meant to run on your own machine only.
 
 import express from 'express';
-import { parseFile, selectCover } from 'music-metadata';
+// music-metadata (for your own music files) is loaded only when files are scanned, so a
+// runtime it doesn't support (the Android app's Node 18) can still run everything else.
+let mm = null;
+const loadMusicMetadata = () => (mm ||= import('music-metadata'));
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
@@ -116,6 +119,7 @@ async function readTrack(file, stat) {
   let common = {}, format = {};
   let cover = null;
   try {
+    const { parseFile, selectCover } = await loadMusicMetadata();
     const meta = await parseFile(file, { duration: true, skipCovers: false });
     common = meta.common; format = meta.format;
     const pic = selectCover(common.picture);

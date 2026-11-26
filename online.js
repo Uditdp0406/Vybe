@@ -283,7 +283,8 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       if (m.has(id)) return m.get(id);
     }
     if (id.startsWith('yt:')) {
-      const info = await ytJson([`https://www.youtube.com/watch?v=${id.slice(3)}`, '--skip-download', '--no-playlist']);
+      const info = EXTRACTOR ? await extractor('video', { id: id.slice(3) })
+        : await ytJson([`https://www.youtube.com/watch?v=${id.slice(3)}`, '--skip-download', '--no-playlist']);
       return remember(mapVideo(info));
     }
     throw Object.assign(new Error('Unknown track'), { status: 404 });
@@ -383,7 +384,20 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     return installFolderBuild(tag);
   }
 
+  // ---- extractor (Android app)
+  // Phones can't run yt-dlp. The Android app runs NewPipe's extractor and tells Vybe where
+  // it listens (VYBE_EXTRACTOR, a local http address). It answers the same four questions
+  // yt-dlp answers here: an audio link, a video's details, a search, and a Mix.
+  const EXTRACTOR = process.env.VYBE_EXTRACTOR || null;
+  async function extractor(what, params, timeout = 30000) {
+    const res = await fetch(`${EXTRACTOR}/${what}?${new URLSearchParams(params)}`, { signal: AbortSignal.timeout(timeout) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `extractor HTTP ${res.status}`);
+    return j;
+  }
+
   function ensureYtdlp() {
+    if (EXTRACTOR) return Promise.resolve(null);
     if (process.env.YTDLP_PATH) return Promise.resolve(ytBin = process.env.YTDLP_PATH);
     if (ytdlpReady) return ytdlpReady;
     ytdlpReady = (async () => {
@@ -564,8 +578,8 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     try {
       const r = await ytSearchPage(q);
       if (r?.length) return r.slice(0, n);
-    } catch (e) { log.warn('  YouTube page search failed, using yt-dlp:', e.message); }
-    const j = await ytJson(['--flat-playlist', `ytsearch${n}:${q}`], 30000);
+    } catch (e) { log.warn('  YouTube page search failed, using the extractor:', e.message); }
+    const j = EXTRACTOR ? await extractor('search', { q, n }) : await ytJson(['--flat-playlist', `ytsearch${n}:${q}`], 30000);
     return (j.entries || []).filter((e) => e.id);
   }
 
@@ -594,7 +608,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   // Fallback when YouTube changes that page: yt-dlp reads Mixes too (slower, ~3-5s), and
   // it is updated daily for exactly these changes.
   async function mixFromYtdlp(videoId) {
-    const j = await ytJson(['--flat-playlist', '--playlist-end', '26', mixUrl(videoId)], 45000);
+    const j = EXTRACTOR ? await extractor('mix', { id: videoId }, 45000) : await ytJson(['--flat-playlist', '--playlist-end', '26', mixUrl(videoId)], 45000);
     return (j.entries || []).filter((e) => e.id).map((e) => ({ id: e.id, title: e.title, channel: e.channel || e.uploader || null, duration: e.duration || null }));
   }
   // ---- YouTube upload -> catalog song
@@ -724,20 +738,29 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     if (hit) return hit;
     // Links from YouTube's TV client are often refused (403) when streamed, while the
     // visionOS client's links play reliably. Ask for that one first; fall back to yt-dlp's defaults.
-    const args = ['-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best', '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`];
-    let j;
-    try { j = await ytJson(['--extractor-args', 'youtube:player_client=visionos', ...args]); }
-    catch { j = await ytJson(args); }
-    const f = j.url ? j : (j.requested_formats || [])[0];
-    if (!f?.url) throw new Error('No playable audio stream');
-    const ext = f.ext || j.ext;
-    const info = {
-      url: f.url,
-      headers: f.http_headers || j.http_headers || {},
-      mime: ext === 'm4a' || ext === 'mp4' ? 'audio/mp4' : ext === 'webm' ? 'audio/webm' : ext === 'mp3' ? 'audio/mpeg' : 'application/octet-stream',
-      size: f.filesize || f.filesize_approx || null,
-      duration: j.duration || null,
-    };
+    let info;
+    if (EXTRACTOR) {
+      // The extractor answers in this same shape: { url, headers, mime, size, duration }.
+      const x = await extractor('stream', { id: ytId });
+      if (!x?.url) throw new Error('No playable audio stream');
+      info = { url: x.url, headers: x.headers || {}, mime: x.mime || 'audio/mp4', size: x.size || null, duration: x.duration || null };
+    } else {
+      const args = ['-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best', '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`];
+      let j;
+      try { j = await ytJson(['--extractor-args', 'youtube:player_client=visionos', ...args]); }
+      catch { j = await ytJson(args); }
+      const f = j.url ? j : (j.requested_formats || [])[0];
+      if (!f?.url) throw new Error('No playable audio stream');
+      const ext = f.ext || j.ext;
+      info = {
+        url: f.url,
+        headers: f.http_headers || j.http_headers || {},
+        mime: ext === 'm4a' || ext === 'mp4' ? 'audio/mp4' : ext === 'webm' ? 'audio/webm' : ext === 'mp3' ? 'audio/mpeg' : 'application/octet-stream',
+        size: f.filesize || f.filesize_approx || null,
+        duration: j.duration || null,
+      };
+    }
+    const f = info;
     // googlevideo URLs carry an expiry; refresh a little early
     let ttl = 5 * 3600 * 1000;
     const exp = Number(new URL(f.url).searchParams.get('expire'));
