@@ -12,6 +12,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createOnline } from './online.js';
 import { createRecommender, songKey, artistKey, firstArtist } from './recommend.js';
+import { createLyrics } from './lyrics.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -202,6 +203,8 @@ for (const b of state.blends) for (const t of b.friendTracks) online.remember(t)
 const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id), ...recs.referenced()].filter(online.isOnlineId));
 const saveState = () => { online.saveCatalog(referencedIds); return writeJson(STATE_FILE, state); };
 const recs = createRecommender({ online, state, save: () => saveState() });
+const lyrics = createLyrics({ dataDir: DATA_DIR });
+await lyrics.load();
 // The client sends metadata for online tracks it references so we can show them after a restart.
 function absorb(body) {
   for (const t of Array.isArray(body?.meta) ? body.meta.slice(0, 2000) : []) {
@@ -352,6 +355,15 @@ app.delete('/api/playlists/:id', (req, res) => {
   saveState();
   res.json({ ok: true });
 });
+
+// ---------- lyrics ----------
+// Time-synced lyrics for a song (online or one of your files), from LRCLIB.
+app.get('/api/lyrics/:id', wrap(async (req) => {
+  const id = req.params.id;
+  const t = online.catalog.get(id) || library.tracks[id];
+  if (!t) throw Object.assign(new Error('Unknown song'), { status: 404 });
+  return lyrics.get(id, t);
+}));
 
 // ---------- recommendations ----------
 // How long you listened to a song, and whether you skipped it. Sent when a song ends or

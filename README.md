@@ -45,6 +45,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - OS media keys and lock-screen controls (Media Session API)
 - Multi-select rows (Shift/Ctrl/Cmd-click, Ctrl/Cmd+A), right-click menus
 - Works on a phone-sized screen
+- Lyrics that follow the song, in English letters or the song's own script
 - Recommendations from your listening, steerable by mood; autoplay and song radio
 - Blend: a shared playlist mixed from your taste and a friend's
 - Listen together: play in sync with a friend, phone to phone
@@ -60,11 +61,21 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 | S / R / M | Shuffle / repeat / mute |
 | L | Like the current song |
 | Q | Toggle the queue |
+| Y | Show or hide lyrics |
 | / or Ctrl+K | Search |
 
 ## Listening on your phone (optional)
 
 By default Vybe only listens on `127.0.0.1`, so only your computer can reach it. To play from your phone on the **same home Wi‑Fi**, set `"host": "0.0.0.0"` in `config.json` (or run `HOST=0.0.0.0 npm start`). Then open `http://<your-computer's-LAN-IP>:4848` on the phone. There's no login, so don't do this on public networks.
+
+## Lyrics
+
+Tap the lyrics button in the player (or press **Y**) to see the words as the song plays: the current line lights up and the text scrolls along. Tap any line to jump there.
+
+- Lyrics come from [LRCLIB](https://lrclib.net), a free, open lyrics database. A dot on the lyrics button means the song has timed lyrics.
+- Hindi, Punjabi and other songs often come in two versions: in English letters and in the song's own script. Switch with the **Aa → अ** button; Vybe remembers your choice.
+- Each song plays from a YouTube upload, and some uploads have an intro the album version doesn't, so the words can run early. Nudge them with **−** / **+**; Vybe remembers the fix for that song.
+- Songs without timed lyrics show the plain text if there is any.
 
 ## Recommendations that follow your vibe
 
@@ -113,4 +124,4 @@ To try both features on one computer, run a second copy with its own data: `PORT
 
 ## Where your data lives
 
-Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan. `data/mixes.json`, `streams.json` and `resolved.json` are only caches (YouTube Mixes, audio links, and which YouTube upload is which catalog song); deleting them is safe.
+Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan. `data/mixes.json`, `streams.json`, `resolved.json` and `lyrics.json` are only caches (YouTube Mixes, audio links, which YouTube upload is which catalog song, and lyrics); deleting them is safe.
