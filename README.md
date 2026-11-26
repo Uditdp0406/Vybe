@@ -79,7 +79,9 @@ What Vybe learns from, all kept in `data/state.json` on your computer:
 
 Recent listening counts more than old listening. Songs your friend picks during *Listen together* don't count as your taste.
 
-New songs come from YouTube Mixes (songs people play together, which captures mood and energy much better than genre tags), your favourite artists' popular songs, and, for a mood, searches like "<artist you like> chill songs". Compilations, live versions, covers and remixes are filtered out unless your mood asks for them.
+New songs come from YouTube Mixes (songs people play together, which captures mood and energy much better than genre tags), your favourite artists' popular songs, and, for a mood, searches like "<artist you like> chill songs". Compilations, live versions, covers and remixes are filtered out unless your mood asks for them. Uploads by film labels (T-Series, Zee, Sony…) are matched to the catalog song so you see the real singers; uploads with Hindi-script titles can't be matched and keep the label's name. If YouTube changes its Mix page, Vybe falls back to yt-dlp (a few seconds slower).
+
+Your **Blend** taste code uses the same learning, so skipped and "Not interested" songs stay out of it.
 
 **Autoplay:** when your queue runs out, Vybe keeps playing similar songs. Turn it off with the switch in the Queue panel. You can also start a **radio** from any song's ••• menu.
 
@@ -111,4 +113,4 @@ To try both features on one computer, run a second copy with its own data: `PORT
 
 ## Where your data lives
 
-Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan.
+Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan. `data/mixes.json`, `streams.json` and `resolved.json` are only caches (YouTube Mixes, audio links, and which YouTube upload is which catalog song); deleting them is safe.

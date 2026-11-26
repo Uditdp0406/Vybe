@@ -388,16 +388,8 @@ function unpack(prefix, text, what) {
 }
 const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
 
-// Your top songs: likes count most, then how often and how recently you played them.
-function myTaste(max = 60) {
-  const score = new Map();
-  const add = (id, w) => { if (online.isOnlineId(id) && online.catalog.has(id)) score.set(id, (score.get(id) || 0) + w); };
-  state.likes.forEach((id, i) => add(id, 5 + Math.max(0, 3 - i * 0.05)));
-  for (const [id, n] of Object.entries(state.plays)) add(id, Math.min(n, 20));
-  const now = Date.now();
-  for (const h of state.history) { const days = (now - h.at) / 864e5; if (days < 30) add(h.id, 1.5 * (1 - days / 30)); }
-  return [...score].sort((a, b) => b[1] - a[1]).slice(0, max).map(([id, w]) => ({ ...online.catalog.get(id), w: Math.round(w * 10) / 10 }));
-}
+// Same learned taste as recommendations: full listens, skips, likes, Not interested, recency.
+const myTaste = (max = 60) => recs.topTaste(max);
 
 function weightsBy(tracks, keyFn) {
   const m = new Map();

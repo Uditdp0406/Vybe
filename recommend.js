@@ -153,6 +153,8 @@ export function createRecommender({ online, state, save, log = console }) {
   let byKey = { size: -1, m: new Map() };
   function upgrade(t) {
     if (!t.video) return t;
+    const r = online.resolvedTrack(t);
+    if (r) return r;
     if (byKey.size !== online.catalog.size) {
       const m = new Map();
       for (const x of online.catalog.values()) if (!x.video) m.set(songKey(x), x);
@@ -175,7 +177,8 @@ export function createRecommender({ online, state, save, log = console }) {
     const t = cat(id);
     if (!t?.artistId?.startsWith('it:')) return;
     try {
-      const a = await online.artist(t.artistId, country);
+      // Apple can be slow when it rate-limits; don't hold up the whole list for it.
+      const a = await Promise.race([online.artist(t.artistId, country), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 2500))]);
       a.popular.slice(0, 10).forEach((x, i) => pool.add(x, 0.55 - i * 0.02, 'artist'));
     } catch {}
   }
@@ -227,6 +230,7 @@ export function createRecommender({ online, state, save, log = console }) {
       const sk = P.skipped.get(k) || 0;
       s -= sk >= 2 ? 2 : sk * 0.8;
       if (P.recent.has(k)) s -= 0.5;
+      if (/[ऀ-෿]/.test(t.title)) s -= 0.25; // prefer an upload with a readable (Latin) title
       scored.push({ t, s, a });
     }
     scored.sort((x, y) => y.s - x.s);
@@ -252,7 +256,15 @@ export function createRecommender({ online, state, save, log = console }) {
       artist && !mood && seeds[0] ? addArtist(pool, seeds[0], country) : null,
       mood ? addMood(pool, mood, P) : null,
     ]);
-    return pick(pool, P, { size, exclude, seeds, mood, cap, discover });
+    return polish(pick(pool, P, { size, exclude, seeds, mood, cap, discover }), country);
+  }
+  // Label uploads ("T-Series") don't name the singer: look them up in Apple's catalog.
+  // Waits up to 2.5s; lookups still running finish in the background for next time.
+  async function polish(list, country) {
+    const todo = list.filter((t) => t.video && t.label && !online.resolvedTrack(t));
+    if (todo.length) await Promise.race([Promise.allSettled(todo.map((t) => online.resolveVideo(t, country))), new Promise((r) => setTimeout(r, 2500))]);
+    const seen = new Set();
+    return list.map((t) => (t.video ? online.resolvedTrack(t) || t : t)).filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; });
   }
 
   // ---------------------------------------------------------------- public
@@ -295,5 +307,21 @@ export function createRecommender({ online, state, save, log = console }) {
   }
   const referenced = () => [...state.listens.slice(0, 1500).map((l) => l.id), ...state.dislikes];
 
-  return { recordListen, setDislike, home, radio, referenced, moods: Object.entries(MOODS).map(([id, m]) => ({ id, label: m.label })) };
+  // Your top songs with a weight each, for Blend's taste code: the same learning as
+  // recommendations (full listens, skips, likes, Not interested, recency).
+  function topTaste(max = 60) {
+    const P = profile();
+    const m = new Map(P.songs), now = Date.now();
+    for (const h of state.history) {
+      const days = (now - h.at) / DAY;
+      if (days >= 30) break;
+      if (cat(h.id)) m.set(h.id, (m.get(h.id) || 0) + 0.5 * (1 - days / 30));
+    }
+    for (const id of state.dislikes) m.delete(id);
+    return [...m].filter(([id, w]) => w > 0.3 && cat(id) && /^(it|yt):/.test(id))
+      .sort((a, b) => b[1] - a[1]).slice(0, max)
+      .map(([id, w]) => ({ ...cat(id), w: Math.round(w * 10) / 10 }));
+  }
+
+  return { recordListen, setDislike, home, radio, referenced, topTaste, moods: Object.entries(MOODS).map(([id, m]) => ({ id, label: m.label })) };
 }

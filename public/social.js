@@ -110,7 +110,7 @@ function blendHome({ mine, blends }) {
         <label class="field">Your name<input id="myName" class="input" maxlength="40" placeholder="So your friend knows it's you" value="${esc(myName())}"></label>
         <textarea id="myCode" class="code-box" rows="3" readonly>${esc(mine.code)}</textarea>
         <div class="row-btns"><button class="pill-btn" id="copyMy">Copy code</button>${shareBtn('shareMy')}</div>
-        <p class="hint">${enough ? `Made from your top ${plural(mine.count, 'song')}: likes count most, then what you play often.` : `It only has ${plural(mine.count, 'song')} so far. Like or play a few more songs for a better Blend.`}</p>
+        <p class="hint">${enough ? `Made from your top ${plural(mine.count, 'song')}: what you like and play to the end, recent listening first. Songs you skip or mark Not interested are left out.` : `It only has ${plural(mine.count, 'song')} so far. Like or play a few more songs for a better Blend.`}</p>
       </section>
       <section class="box">
         <h3><span class="step">2</span>Paste your friend's code</h3>

@@ -56,6 +56,18 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       for (const t of obj.tracks || []) catalog.set(t.id, t);
     } catch {}
     try {
+      const now = Date.now();
+      for (const [k, e] of Object.entries(JSON.parse(await fs.readFile(MIXES_FILE, 'utf8')))) {
+        if (k.startsWith('mix:') && e.exp > now && Array.isArray(e.v)) apiCache.m.set(k, { v: e.v.map((t) => remember(t)), exp: e.exp });
+      }
+    } catch {}
+    try {
+      for (const [k, v] of Object.entries(JSON.parse(await fs.readFile(RESOLVED_FILE, 'utf8')))) {
+        if (v === '') resolvedIds.set(k, '');
+        else if (v && typeof v.id === 'string' && typeof v.title === 'string') resolvedIds.set(k, remember({ ...v, online: true }));
+      }
+    } catch {}
+    try {
       const obj = JSON.parse(await fs.readFile(STREAMS_FILE, 'utf8'));
       const now = Date.now();
       for (const [k, e] of Object.entries(obj)) if (e.exp > now) streamCache.m.set(k, e);
@@ -559,11 +571,10 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
 
   // YouTube's "Mix" for a video: ~25 songs people play together with it. This is where
   // Vybe's sense of a song's vibe comes from. About 1 second, cached for half a day.
-  async function ytMix(videoId) {
-    const key = 'mix:' + videoId;
-    const hit = apiCache.get(key);
-    if (hit) return hit;
-    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&list=RD${encodeURIComponent(videoId)}&hl=en`, {
+  const mixUrl = (id) => `https://www.youtube.com/watch?v=${encodeURIComponent(id)}&list=RD${encodeURIComponent(id)}&hl=en`;
+  // Fast way: read the Mix from the watch page (~1s).
+  async function mixFromPage(videoId) {
+    const res = await fetch(mixUrl(videoId), {
       headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'SOCS=CAI; PREF=hl=en&gl=US' },
       signal: AbortSignal.timeout(10000),
     });
@@ -576,8 +587,96 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       title: v.title?.simpleText || (v.title?.runs || []).map((r) => r.text).join(''),
       channel: v.longBylineText?.runs?.[0]?.text || v.shortBylineText?.runs?.[0]?.text || null,
       duration: hms(v.lengthText?.simpleText),
-    })).filter((e) => e.id !== videoId && e.duration && e.duration >= 90 && e.duration <= 12 * 60);
-    return apiCache.set(key, vids.map((e) => remember(mapVideo(e))), 12 * 3600 * 1000);
+    }));
+    if (!vids.length) throw new Error('YouTube mix page changed');
+    return vids;
+  }
+  // Fallback when YouTube changes that page: yt-dlp reads Mixes too (slower, ~3-5s), and
+  // it is updated daily for exactly these changes.
+  async function mixFromYtdlp(videoId) {
+    const j = await ytJson(['--flat-playlist', '--playlist-end', '26', mixUrl(videoId)], 45000);
+    return (j.entries || []).filter((e) => e.id).map((e) => ({ id: e.id, title: e.title, channel: e.channel || e.uploader || null, duration: e.duration || null }));
+  }
+  // ---- YouTube upload -> catalog song
+  // Film labels (T-Series, Zee, Sony…) upload songs under their own name, so the artist
+  // shows as "T-Series". Look the song up in Apple's catalog to get the singers, album and
+  // artwork. Each video is looked up once and remembered (data/resolved.json); lookups are
+  // limited to 15 a minute because Apple rate-limits searches.
+  const RESOLVED_FILE = path.join(dataDir, 'resolved.json');
+  const resolvedIds = new Map(); // ytId -> the catalog song, or '' when there's no match
+  let resolvedTimer = null;
+  function saveResolved() {
+    clearTimeout(resolvedTimer);
+    resolvedTimer = setTimeout(async () => {
+      try { await fs.writeFile(RESOLVED_FILE + '.tmp', JSON.stringify(Object.fromEntries(resolvedIds))); await fs.rename(RESOLVED_FILE + '.tmp', RESOLVED_FILE); } catch {}
+    }, 1000);
+  }
+  const lookups = [];
+  const ytIdOf = (t) => t.ytId || (String(t.id).startsWith('yt:') ? t.id.slice(3) : null);
+  // Already looked up? Returns the catalog song (or null) without waiting.
+  function resolvedTrack(t) {
+    const v = resolvedIds.get(ytIdOf(t));
+    return v ? catalog.get(v.id) || v : null;
+  }
+  async function resolveVideo(t, country) {
+    const yt = ytIdOf(t);
+    if (!yt) return null;
+    if (resolvedIds.has(yt)) return resolvedTrack(t);
+    // Apple's catalog uses Latin titles; a Hindi-script title won't be found there.
+    if (!/[a-z]/i.test(t.title) || /[ऀ-෿]/.test(t.title)) { resolvedIds.set(yt, ''); saveResolved(); return null; }
+    const now = Date.now();
+    while (lookups.length && now - lookups[0] > 60000) lookups.shift();
+    if (lookups.length >= 15) return undefined; // over budget; try again next time
+    lookups.push(now);
+    const album = t.album && t.album !== 'YouTube' ? t.album : '';
+    let r;
+    try { r = await itunes('search', { term: `${t.title} ${album}`.trim(), entity: 'song', media: 'music', country: cc(country), limit: 8 }, 24 * 3600 * 1000); }
+    catch { return undefined; }
+    const want = norm(t.title);
+    let best = null, bestScore = 0;
+    for (const x of r.results || []) {
+      if (x.kind !== 'song') continue;
+      const n = norm(x.trackName);
+      if (!(n === want || n.startsWith(want + ' ') || want.startsWith(n + ' '))) continue;
+      let s = 1;
+      if (t.duration && x.trackTimeMillis) { const d = Math.abs(x.trackTimeMillis / 1000 - t.duration); s += d <= 15 ? 1 : d <= 45 ? 0.3 : -1; }
+      if (album && norm(x.collectionName).includes(norm(album))) s += 1;
+      if (s > bestScore) { bestScore = s; best = x; }
+    }
+    // Needs the title plus a close length or the right film/album, to avoid wrong matches.
+    const song = best && bestScore >= 1.3 ? mapSong(best) : null;
+    if (song) remember({ ...song, ytId: yt }); // play the same upload we already found
+    resolvedIds.set(yt, song ? catalog.get(song.id) : '');
+    saveResolved();
+    return song ? catalog.get(song.id) : null;
+  }
+
+  let mixPageBroken = 0; // when the page failed last; skip straight to yt-dlp for a while
+  async function ytMix(videoId) {
+    const key = 'mix:' + videoId;
+    const hit = apiCache.get(key);
+    if (hit) return hit;
+    let vids;
+    if (Date.now() - mixPageBroken > 30 * 60 * 1000) {
+      try { vids = await mixFromPage(videoId); }
+      catch (e) { mixPageBroken = Date.now(); log.warn('  YouTube mix page failed, using yt-dlp:', e.message); }
+    }
+    vids ||= await mixFromYtdlp(videoId);
+    vids = vids.filter((e) => e.id !== videoId && e.duration && e.duration >= 90 && e.duration <= 12 * 60);
+    apiCache.set(key, vids.map((e) => remember(mapVideo(e))), 12 * 3600 * 1000);
+    saveMixes();
+    return apiCache.get(key);
+  }
+  // Keep Mixes on disk too, so recommendations are quick right after a restart.
+  const MIXES_FILE = path.join(dataDir, 'mixes.json');
+  let mixesTimer = null;
+  function saveMixes() {
+    clearTimeout(mixesTimer);
+    mixesTimer = setTimeout(async () => {
+      const now = Date.now(), out = {};
+      for (const [k, e] of apiCache.m) if (k.startsWith('mix:') && e.exp > now) out[k] = e;
+      try { await fs.writeFile(MIXES_FILE + '.tmp', JSON.stringify(out)); await fs.rename(MIXES_FILE + '.tmp', MIXES_FILE); } catch {}
+    }, 2000);
   }
 
   async function searchYouTube(q) {
@@ -719,6 +818,6 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   return {
     loadCatalog, saveCatalog, remember, isOnlineId, catalog,
     search, searchYouTube, album, artist, artistImage, charts, getTrack, lookupTracks,
-    resolve, stream, ensureYtdlp, ytMix, findVideoId, BAD,
+    resolve, stream, ensureYtdlp, ytMix, findVideoId, BAD, resolveVideo, resolvedTrack,
   };
 }
