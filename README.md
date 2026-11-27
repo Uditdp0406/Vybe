@@ -1,12 +1,18 @@
 # Vybe
 
-A personal music player that runs on your own computer, with a "night glow" look: frosted-glass panels and a soft background glow that takes its colour from whatever is playing. Search any song, open any artist or album, see what's trending, then press play.
+A personal music player that runs on your own computer or your Android phone, with a "night glow" look: frosted-glass panels and a soft background glow that takes its colour from whatever is playing. Search any song, open any artist or album, see what's trending, then press play.
 
 - **Catalog** (search, charts, albums, artists, artwork) comes from Apple's free public iTunes/Apple Music data.
 - **Audio** is pulled from YouTube on demand: when you press play, the server uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) to find the best-matching upload for that song (preferring official audio and skipping live, cover and remix versions) and streams it to the player.
 - Optionally, your own music files are mixed in too (see *Local files* below).
 
 It's for personal use: there's no account, no cloud and nothing to deploy. Note that streaming from YouTube this way is against YouTube's Terms of Service, so keep it to yourself.
+
+## Download
+
+**Android:** get the latest `Vybe-x.y.apk` from the [Releases page](https://github.com/Uditdp0406/Vybe/releases), open it on your phone, and allow installing from that app when Android asks. Each release lists what's new. See *Android app* below for how it works.
+
+**Computer:** follow the quick start below.
 
 ## Quick start
 
