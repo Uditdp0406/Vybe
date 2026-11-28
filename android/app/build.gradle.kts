@@ -26,8 +26,8 @@ android {
         applicationId = "app.vybe.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.3"
+        versionCode = 7
+        versionName = "1.3.1"
         // Phones are ARM. For the x86_64 emulator, build with -Pvybe.abis=x86_64
         ndk { abiFilters += ((findProperty("vybe.abis") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a")) }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_shared", "-DNODE_DIR=${nodeMobile.absolutePath.replace('\\', '/')}") } }

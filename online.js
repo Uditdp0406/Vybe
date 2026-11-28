@@ -15,7 +15,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const ITUNES = process.env.ITUNES_BASE || 'https://itunes.apple.com';
-const RSS = process.env.RSS_BASE || 'https://rss.applemarketingtools.com';
+// Apple moved its chart feed here (the old rss.applemarketingtools.com address redirects to it)
+const RSS = process.env.RSS_BASE || 'https://rss.marketingtools.apple.com';
 const APPLE_MUSIC = process.env.APPLE_MUSIC_BASE || 'https://music.apple.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
 
@@ -255,13 +256,96 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     } catch { return apiCache.set(key, null, 10 * 60 * 1000); }
   }
 
+  // ---------------------------------------------------------------- charts
+  // Top songs and albums come from Apple's chart feed. Apple's chart server is unreliable
+  // (it sometimes hangs or errors for a while), so: ask it twice with a short wait; if it's
+  // still down, use Spotify's Top 50 for the country; and keep the last good charts on disk,
+  // shown when both are down, so Home always has charts once it has had them.
+  const SPOTIFY_TOP50 = {
+    GLOBAL: '37i9dQZEVXbMDoHDwVN2tF', US: '37i9dQZEVXbLRQDuF5jeBp', IN: '37i9dQZEVXbLZ52XmnySJg', GB: '37i9dQZEVXbLnolsZ8PSNw',
+    CA: '37i9dQZEVXbKj23U1GF4IR', AU: '37i9dQZEVXbJPcfkRz0wJ0', DE: '37i9dQZEVXbJiZcmkrIHGU', FR: '37i9dQZEVXbIPWwFssbupI',
+    ES: '37i9dQZEVXbNFJfN1Vw8d9', IT: '37i9dQZEVXbIQnj7RRhdSX', BR: '37i9dQZEVXbMXbN3EUUhlg', MX: '37i9dQZEVXbO3qyFxbkOE1',
+    JP: '37i9dQZEVXbKXQ4mDTEBXq', KR: '37i9dQZEVXbNxXF4SkHj9F',
+  };
+  const CHARTS_FILE = path.join(dataDir, 'charts.json');
+  let savedCharts = null; // country -> { at, v }
+  async function loadSavedCharts() {
+    if (!savedCharts) savedCharts = JSON.parse(await fs.readFile(CHARTS_FILE, 'utf8').catch(() => '{}'));
+    return savedCharts;
+  }
+  async function saveCharts(c, v) {
+    const all = await loadSavedCharts();
+    all[c] = { at: Date.now(), v };
+    try { await fs.writeFile(CHARTS_FILE + '.tmp', JSON.stringify(all)); await fs.rename(CHARTS_FILE + '.tmp', CHARTS_FILE); } catch {}
+  }
+
+  // One quick retry after an error answer (502…); none after a hang, which only wastes time.
+  async function appleFeed(c, kind, n) {
+    const url = `${RSS}/api/v2/${c.toLowerCase()}/music/most-played/${n}/${kind}.json`;
+    try { return (await getJson(url, { timeout: 6000 })).feed.results; }
+    catch (e) {
+      if (/abort|timeout/i.test(e.message)) throw e;
+      await sleep(300);
+      return (await getJson(url, { timeout: 4000 })).feed.results;
+    }
+  }
+
+  async function spotifyChart(c) {
+    const id = SPOTIFY_TOP50[c] || SPOTIFY_TOP50.GLOBAL;
+    const e = await spotifyEmbed('playlist', id);
+    const tracks = spotifySongs(e, 'playlist');
+    // the chart looks bare without artwork: wait a few seconds for it
+    await Promise.race([fillSpotifyCovers(tracks.filter((t) => !t.cover).map((t) => t.id)), sleep(6000)]);
+    return tracks.map((t) => catalog.get(t.id) || t);
+  }
+
+  // Charts we already have are shown straight away (and freshened in the background when
+  // they're over an hour old); only the very first load for a country waits.
+  const refreshing = new Map(); // country -> promise
   async function charts(country) {
     const c = cc(country);
     const key = 'charts:' + c;
     const hit = apiCache.get(key);
     if (hit) return hit;
-    const feed = (kind, n) => getJson(`${RSS}/api/v2/${c.toLowerCase()}/music/most-played/${n}/${kind}.json`).then((j) => j.feed.results);
-    const [songFeed, albumFeed] = await Promise.allSettled([feed('songs', 50), feed('albums', 25)]);
+    const saved = (await loadSavedCharts())[c];
+    if (saved?.v?.songs?.length) {
+      if (Date.now() - saved.at > 60 * 60 * 1000) freshCharts(c).catch(() => {});
+      for (const t of saved.v.songs) remember(t);
+      return apiCache.set(key, saved.v, 10 * 60 * 1000);
+    }
+    return freshCharts(c);
+  }
+
+  function freshCharts(c) {
+    if (refreshing.has(c)) return refreshing.get(c);
+    const p = (async () => {
+      // Ask Apple and Spotify at once; Apple's chart (with albums) wins if it answers.
+      // (Spotify only gets asked when Apple hasn't answered within a couple of seconds.)
+      let appleAnswered = false;
+      const spotify = sleep(2500).then(() => (appleAnswered ? null : spotifyChart(c)))
+        .catch((e) => { log.warn('  Spotify chart failed:', e.message); return null; });
+      let result;
+      try { result = await appleCharts(c); appleAnswered = true; }
+      catch (appleErr) {
+        log.warn(`  Apple charts unavailable (${appleErr.message}); using Spotify's Top 50.`);
+        const songs = await spotify;
+        const old = (await loadSavedCharts())[c]?.v;
+        if (!songs?.length) {
+          if (old) return old; // the last charts we had
+          throw appleErr;
+        }
+        result = { country: c, songs, albums: appleErr.albums?.length ? appleErr.albums : old?.albums || [], source: 'spotify' };
+      }
+      await saveCharts(c, result);
+      apiCache.set('charts:' + c, result, (result.source === 'spotify' ? 20 : 60) * 60 * 1000);
+      return result;
+    })().finally(() => refreshing.delete(c));
+    refreshing.set(c, p);
+    return p;
+  }
+
+  async function appleCharts(c) {
+    const [songFeed, albumFeed] = await Promise.allSettled([appleFeed(c, 'songs', 50), appleFeed(c, 'albums', 25)]);
     let songs = [];
     if (songFeed.status === 'fulfilled') {
       const ids = songFeed.value.map((r) => r.id);
@@ -277,8 +361,9 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       id: 'it:' + r.id, name: r.name, artist: r.artistName, artistId: r.artistId ? 'it:' + r.artistId : null,
       year: r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : null, cover: art(r.artworkUrl100),
     })) : [];
-    if (!songs.length && !albums.length) throw songFeed.reason || new Error('Charts unavailable');
-    return apiCache.set(key, { country: c, songs, albums }, 60 * 60 * 1000);
+    // no top songs: let Spotify's chart stand in, keeping any albums Apple did send
+    if (!songs.length) throw Object.assign(songFeed.reason || new Error('Charts unavailable'), { albums });
+    return { country: c, songs, albums };
   }
 
   async function getTrack(id, country) {
@@ -349,27 +434,35 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     if (ref.kind === 'track') throw Object.assign(new Error("That's a link to one song. Paste a playlist (or album) link."), { status: 400 });
     const e = await spotifyEmbed(ref.kind, ref.id);
     const cover = bestImage(e.coverArt?.sources || e.visualIdentity?.image);
+    const tracks = spotifySongs(e, ref.kind, cover);
+    if (!tracks.length) throw Object.assign(new Error('That playlist has no songs Vybe can import'), { status: 422 });
+    // (the server saves the catalog when it saves the new playlist)
+    if (ref.kind === 'playlist') fillSpotifyCovers(tracks.filter((t) => !t.cover).map((t) => t.id));
+    return { kind: ref.kind, name: e.name || e.title || 'Spotify playlist', description: ref.kind === 'album' ? e.subtitle || '' : '', cover, tracks, maybeMore: tracks.length >= 100 };
+  }
+  // The songs of a Spotify embed page, as Vybe tracks.
+  function spotifySongs(e, kind, cover) {
     const tracks = [];
     for (const x of e.trackList || []) {
       const tid = /spotify:track:([A-Za-z0-9]{22})/.exec(x.uri || '')?.[1];
       if (!tid || !x.title) continue; // podcasts episodes and local files have no track id
       tracks.push(remember({
         id: 'sp:' + tid, online: true, title: x.title, artist: x.subtitle || '',
-        album: ref.kind === 'album' ? e.name || '' : '', duration: x.duration ? x.duration / 1000 : 0,
-        explicit: !!x.isExplicit, cover: catalog.get('sp:' + tid)?.cover || (ref.kind === 'album' ? cover : null),
+        album: kind === 'album' ? e.name || '' : '', duration: x.duration ? x.duration / 1000 : 0,
+        explicit: !!x.isExplicit, cover: catalog.get('sp:' + tid)?.cover || (kind === 'album' ? cover : null),
       }));
     }
-    if (!tracks.length) throw Object.assign(new Error('That playlist has no songs Vybe can import'), { status: 422 });
-    // (the server saves the catalog when it saves the new playlist)
-    if (ref.kind === 'playlist') fillSpotifyCovers(tracks.filter((t) => !t.cover).map((t) => t.id));
-    return { kind: ref.kind, name: e.name || e.title || 'Spotify playlist', description: ref.kind === 'album' ? e.subtitle || '' : '', cover, tracks, maybeMore: tracks.length >= 100 };
+    return tracks;
   }
   // Each song's own artwork, fetched in the background a few at a time after the import.
+  // Resolves when every queued song has been looked at.
   const coverQueue = [];
   let coverWorkers = 0;
+  let coverDone = [];
   function fillSpotifyCovers(ids) {
     coverQueue.push(...ids.filter((id) => !coverQueue.includes(id)));
-    while (coverWorkers < 3 && coverQueue.length) {
+    const done = new Promise((r) => coverDone.push(r));
+    while (coverWorkers < 4 && coverQueue.length) {
       coverWorkers++;
       (async () => {
         while (coverQueue.length) {
@@ -380,9 +473,11 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
             if (have && t.cover) { have.cover = t.cover; saveCatalog(); }
           } catch {}
         }
-        coverWorkers--;
+        if (--coverWorkers === 0) { const w = coverDone; coverDone = []; w.forEach((r) => r()); }
       })();
     }
+    if (!coverWorkers) { const w = coverDone; coverDone = []; w.forEach((r) => r()); }
+    return done;
   }
 
   // ---------------------------------------------------------------- yt-dlp

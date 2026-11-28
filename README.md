@@ -2,7 +2,7 @@
 
 A personal music player that runs on your own computer or your Android phone, with a "night glow" look: frosted-glass panels and a soft background glow that takes its colour from whatever is playing. Search any song, open any artist or album, see what's trending, then press play.
 
-- **Catalog** (search, charts, albums, artists, artwork) comes from Apple's free public iTunes/Apple Music data.
+- **Catalog** (search, charts, albums, artists, artwork) comes from Apple's free public iTunes/Apple Music data. When Apple's chart server is slow or down, the top songs come from Spotify's Top 50 for your country instead, and the last charts Vybe got are kept, so Home opens with charts straight away.
 - **Audio** is pulled from YouTube on demand: when you press play, the server uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) to find the best-matching upload for that song (preferring the official "Topic" audio and skipping live, cover and remix versions). It takes YouTube's best audio (Opus, about 130-160 kbps, never the low-bitrate copies) and downloads the whole song (~4 MB) into memory in about a second, then plays it from there, so a shaky connection doesn't make it buffer. The next song in your queue is downloaded ahead of time and starts instantly. If a song does break off, Vybe reconnects and carries on from the same second instead of skipping it.
 - Optionally, your own music files are mixed in too (see *Local files* below).
 

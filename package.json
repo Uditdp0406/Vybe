@@ -1,6 +1,6 @@
 {
   "name": "vybe",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "description": "A personal, self-run music player: stream any song, recommendations that follow your vibe, Blend and Listen together with friends.",
   "type": "module",
