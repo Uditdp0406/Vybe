@@ -38,7 +38,7 @@ function loadConfig() {
     // 127.0.0.1 = only this computer. Use 0.0.0.0 to reach it from your phone on home Wi‑Fi.
     host: process.env.HOST || file.host || '127.0.0.1',
     // Default region for charts/search (the UI can override it).
-    country: (process.env.COUNTRY || file.country || 'US').toUpperCase(),
+    country: (process.env.COUNTRY || file.country || 'IN').toUpperCase(), // India unless you choose otherwise
   };
 }
 const config = loadConfig();
@@ -273,7 +273,7 @@ app.get('/api/cover/:id', (req, res) => {
 app.get('/api/state', (req, res) => {
   const tracks = [...referencedIds()].map((id) => online.catalog.get(id)).filter(Boolean);
   // Region from config.json / COUNTRY, if set; the app uses it until you pick one yourself.
-  const configuredCountry = (process.env.COUNTRY || existsSync(path.join(__dirname, 'config.json'))) ? config.country : null;
+  const configuredCountry = config.country; // India by default; the app uses it until you pick another
   res.json({
     playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks, country: configuredCountry,
     profile: state.profile, blends: state.blends.map(blendSummary),
@@ -382,14 +382,14 @@ app.put('/api/dislikes/:id', (req, res) => {
   recs.setDislike(req.params.id, !!req.body?.on);
   res.json({ ok: true });
 });
-app.get('/api/recs/home', wrap((req) => recs.home({ country: country(req), mood: req.query.mood, current: req.query.current || null })));
-app.get('/api/recs/moods', (req, res) => res.json(recs.moods));
+app.get('/api/recs/home', wrap((req) => recs.home({ country: country(req), mood: req.query.mood, genre: req.query.genre, current: req.query.current || null })));
+app.get('/api/recs/moods', (req, res) => res.json({ moods: recs.moods, genres: recs.genres }));
 // Songs to keep playing after a song: for Start radio and autoplay when the queue runs out.
 app.post('/api/recs/radio', wrap(async (req) => {
   const b = req.body || {};
   absorb(b);
   const exclude = Array.isArray(b.exclude) ? b.exclude.slice(0, 500).map(String) : [];
-  return { tracks: await recs.radio({ seed: String(b.seed || ''), mood: b.mood, country: country(req), exclude }) };
+  return { tracks: await recs.radio({ seed: String(b.seed || ''), country: country(req), exclude }) };
 }));
 
 // ---------- Blend: mix your taste with a friend's ----------

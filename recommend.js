@@ -32,7 +32,24 @@ const best = (m, keys) => keys.reduce((mx, k) => Math.max(mx, m.get(k) || 0), ke
 export const BUCKETS = ['night', 'morning', 'afternoon', 'evening'];
 export const bucketOf = (ms = Date.now()) => { const h = new Date(ms).getHours(); return h < 5 ? 0 : h < 12 ? 1 : h < 17 ? 2 : 3; };
 
-// Moods steer the search terms and favour songs whose titles/genres fit.
+// Genres: what kind of music. Each names how people title playlists of it.
+export const GENRES = {
+  bollywood: { label: 'Bollywood', q: 'bollywood' },
+  punjabi: { label: 'Punjabi', q: 'punjabi' },
+  pop: { label: 'English pop', q: 'english pop' },
+  hiphop: { label: 'Hip-hop', q: 'hip hop rap' },
+  desihiphop: { label: 'Desi hip-hop', q: 'desi hip hop' },
+  indie: { label: 'Indie', q: 'indian indie' },
+  lofi: { label: 'Lo-fi', q: 'hindi lofi', words: ['lofi', 'lo fi', 'slowed', 'reverb'] },
+  sufi: { label: 'Sufi', q: 'sufi' },
+  retro: { label: 'Retro', q: 'old hindi retro' },
+  edm: { label: 'EDM', q: 'edm', words: ['remix', 'edit'] },
+  kpop: { label: 'K-pop', q: 'kpop' },
+  south: { label: 'Tamil & Telugu', q: 'tamil telugu' },
+};
+
+// Moods: how it feels. `words` only decides which normally-filtered versions are fine
+// (remixes are fine for Party, instrumentals for Focus).
 export const MOODS = {
   chill: { label: 'Chill', q: 'chill', words: ['chill', 'lofi', 'lo fi', 'acoustic', 'unplugged', 'calm', 'relax', 'slow', 'soft'] },
   party: { label: 'Party', q: 'party', words: ['party', 'dance', 'club', 'remix', 'dj', 'bhangra', 'disco'] },
@@ -185,81 +202,117 @@ export function createRecommender({ online, state, save, log = console }) {
       a.popular.slice(0, 10).forEach((x, i) => pool.add(x, 0.55 - i * 0.02, 'artist'));
     } catch {}
   }
-  function langHint(P) {
-    const g = [...P.G].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-    return /punjabi/.test(g) ? 'punjabi' : /bollywood|indian|hindi/.test(g) ? 'hindi' : /tamil/.test(g) ? 'tamil' : /telugu/.test(g) ? 'telugu' : '';
+  // The languages you listen to, most first. Apple files a lot of Indian music under plain
+  // "Pop" or "Indian Pop", so Indian genres count as Indian (Hindi + Punjabi searches), and
+  // English only comes in if you clearly play other music too.
+  function languages(P, country) {
+    let indian = 0, punjabi = 0, south = 0, kpop = 0, other = 0;
+    for (const [g, v] of P.G) {
+      if (v <= 0) continue;
+      if (/punjabi/.test(g)) punjabi += v;
+      if (/tamil|telugu|malayalam|kannada/.test(g)) south += v;
+      else if (/k pop|korean/.test(g)) kpop += v;
+      else if (/bollywood|indian|hindi|filmi|punjabi|desi|sufi|ghazal|devotional/.test(g)) indian += v;
+      else other += v;
+    }
+    const total = indian + south + kpop + other || 1;
+    const langs = [];
+    if (indian / total >= 0.25 || (country === 'IN' && other / total < 0.6)) {
+      langs.push(punjabi / total >= 0.2 ? 'punjabi' : 'hindi');
+      langs.push(langs[0] === 'punjabi' ? 'hindi' : 'punjabi');
+    }
+    if (south / total >= 0.2) langs.push('tamil telugu');
+    if (kpop / total >= 0.2) langs.push('kpop');
+    if (other / total >= 0.3) langs.push('english');
+    return langs.length ? langs.slice(0, 3) : ['hindi', 'punjabi'];
   }
-  async function addMood(pool, mood, P) {
-    const M = MOODS[mood];
-    const artists = [...P.A].filter(([k, v]) => v > 0 && P.names.has(k)).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => P.names.get(k));
-    const queries = [...artists.map((a) => `${a} ${M.q} songs`), `${M.q} songs ${langHint(P)}`.trim()];
-    await Promise.allSettled(queries.map(async (q, qi) => {
-      const vids = await online.searchYouTube(q);
-      vids.slice(0, 8).forEach((x, i) => pool.add(x, 0.85 - qi * 0.05 - i * 0.03, 'mood'));
-      if (vids[0]) {
-        const mix = await online.ytMix(vids[0].ytId || vids[0].id.slice(3)).catch(() => []);
-        mix.forEach((x, i) => pool.add(x, 0.6 - i * 0.015, 'mood-mix'));
-      }
-    }));
+  // What to search for a mood and/or genre. Never your artists' names: a mood should
+  // bring music you'd like, not the same artist again.
+  function exploreQueries(mood, genre, P, country) {
+    const M = MOODS[mood], G = GENRES[genre];
+    if (G) return M ? [`${M.q} ${G.q} songs`, `${M.q} ${G.q} playlist`] : [`${G.q} songs`, `best ${G.q} songs`, `new ${G.q} songs`];
+    return languages(P, country).map((l) => `${M.q} ${l} songs`).slice(0, 3);
+  }
+  // Songs from playlists people made for that mood/genre, plus a few single-song results.
+  // A song that's in several of those playlists counts for more.
+  const BAD_LIST = /mashup|non ?stop|jukebox|reaction|karaoke|ringtone|status/i;
+  async function addExplore(pool, queries) {
+    const work = Promise.allSettled(queries.flatMap((q, qi) => [
+      (async () => {
+        const lists = (await online.ytPlaylistSearch(q)).filter((p) => !BAD_LIST.test(p.title)).slice(0, 2);
+        const got = await Promise.allSettled(lists.map((p) => online.ytPlaylist(p.id)));
+        got.forEach((r, pi) => {
+          if (r.status === 'fulfilled') r.value.slice(0, 80).forEach((x, i) => pool.add(x, 0.9 - qi * 0.05 - pi * 0.04 - i * 0.004, 'explore'));
+        });
+      })(),
+      online.searchYouTube(q).then((vids) => vids.slice(0, 6).forEach((x, i) => pool.add(x, 0.7 - i * 0.03, 'explore'))),
+    ]));
+    // Use what's arrived after 7s; the rest is cached for next time.
+    await Promise.race([work, new Promise((r) => setTimeout(r, 7000))]);
   }
 
   // ---------------------------------------------------------------- scoring
   // Compilations and playlists posing as songs ("Chill Songs Playlist", "Nonstop Jukebox").
   const COMPILATION = /\b(playlist|jukebox|non ?stop|mashup|compilation|back to back|top \d+|\d+ songs|songs)\b|#/i;
-  function isBad(t, mood, seedText) {
-    if (t.video && (t.duration > 9 * 60 || COMPILATION.test(t.title))) return true;
-    const s = ` ${normKey(`${t.title} ${t.album || ''}`)} `;
-    const ok = ` ${(MOODS[mood]?.words || []).join(' ')} ${seedText} `;
+  // Videos that aren't songs: workout routines, dance tutorials, reactions, explainers…
+  const NOT_A_SONG = /\b(workout routine|full body|dance (tutorial|workout|cover|choreography)|choreography|tutorial|reaction|explained|meaning|interview|podcast|behind the scenes|making of|teaser|trailer|shorts?|type beat|free beat)\b/i;
+  function isBad(t, mood, seedText, genre) {
+    if (t.video && (t.duration > 9 * 60 || COMPILATION.test(t.title) || NOT_A_SONG.test(t.title))) return true;
+    // An upload whose "title" is just a singer's name is a badly labelled video.
+    if (t.video && (online.isArtist(t.title) || normKey(t.title) === normKey(t.artist))) return true;
+    // Look inside brackets and the artist field too: "(Slowed + Reverb)", "Arijit Singh (Lofi)".
+    const s = ` ${String(`${t.title} ${t.artist || ''} ${t.album || ''}`).toLowerCase().replace(/[^a-z0-9ऀ-෿]+/g, ' ')} `;
+    const ok = ` ${[...(MOODS[mood]?.words || []), ...(GENRES[genre]?.words || [])].join(' ')} ${seedText} `;
     return online.BAD.some((w) => s.includes(` ${w} `) && !ok.includes(` ${w} `));
   }
-  function pick(pool, P, { size, exclude = [], seeds = [], mood, discover = false, cap = 2 }) {
+  // explore = a mood/genre list: the music fits the mood first, your taste only nudges it.
+  // Either way: at most `cap` songs per artist (counting every credited artist, so a
+  // producer on half the songs counts too), and only so many from artists you already play.
+  function pick(pool, P, { size, exclude = [], seeds = [], mood, genre, discover = false, cap = 2, explore = false }) {
     const b = bucketOf();
     const ex = new Set(uniq([...exclude, ...seeds]).map((id) => (cat(id) ? songKey(cat(id)) : id)));
     const seedText = normKey(seeds.map((id) => cat(id)?.title || '').join(' '));
-    const words = MOODS[mood]?.words || [];
     const scored = [];
     for (const c of pool.m.values()) {
-      const t = upgrade(c.t), k = songKey(t), keys = artistKeys(t), a = keys[0] || '';
-      if (ex.has(k) || P.dislikedKeys.has(k) || isBad(t, mood, seedText)) continue;
+      const t = upgrade(c.t), k = songKey(t), keys = artistKeys(t);
+      if (ex.has(k) || P.dislikedKeys.has(k) || isBad(t, mood, seedText, genre)) continue;
       if (discover && (!keys.length || keys.some((x) => P.known.has(x)))) continue;
-      let s = c.src + (c.n - 1) * 0.15;
-      s += 0.9 * squash(best(P.A, keys)) + 0.3 * squash(P.G.get(genreKey(t)) || 0) + 0.4 * squash(best(P.H[b], keys));
-      if (mood) {
-        const text = normKey(`${t.title} ${t.album || ''} ${t.genre || ''}`);
-        // In a mood, songs found by the mood search lead; your usual favourites only if they fit.
-        if (words.some((w) => ` ${text} `.includes(` ${w} `))) s += 0.35;
-        s += c.via.has('mood') ? 0.6 : c.via.has('mood-mix') ? 0.3 : -0.4;
-      }
+      const aff = squash(best(P.A, keys));
+      let s = c.src;
+      if (explore) s += (c.n - 1) * 0.25 + 0.25 * aff; // in several playlists = a strong pick
+      else s += (c.n - 1) * 0.15 + 0.5 * aff + 0.3 * squash(P.G.get(genreKey(t)) || 0) + 0.3 * squash(best(P.H[b], keys));
       const sk = P.skipped.get(k) || 0;
       s -= sk >= 2 ? 2 : sk * 0.8;
       if (P.recent.has(k)) s -= 0.5;
       if (/[ऀ-෿]/.test(t.title)) s -= 0.25; // prefer an upload with a readable (Latin) title
-      scored.push({ t, s, a });
+      if (t.video && t.label) s -= 0.2; // prefer a version that names the singer over a label upload
+      scored.push({ t, s, keys, familiar: keys.some((x) => P.known.has(x)) });
     }
     scored.sort((x, y) => y.s - x.s);
+    const maxFamiliar = Math.ceil(size * (explore ? 0.3 : 0.5));
     const out = [], per = new Map(), titles = new Set();
+    let familiar = 0;
     for (const x of scored) {
-      const n = per.get(x.a) || 0;
-      if (x.a && n >= cap) continue;
+      if (x.keys.some((a) => (per.get(a) || 0) >= cap)) continue;
+      if (x.familiar && familiar >= maxFamiliar) continue;
       const tk = normKey(x.t.title); // the same song uploaded by two channels
       if (titles.has(tk)) continue;
       titles.add(tk);
-      per.set(x.a, n + 1);
+      x.keys.forEach((a) => per.set(a, (per.get(a) || 0) + 1));
+      if (x.familiar) familiar++;
       out.push(x.t);
       if (out.length >= size) break;
     }
     return out;
   }
 
-  async function vibeList({ seeds, mood, country, size, exclude, cap, discover, artist = true }) {
+  async function vibeList({ seeds = [], mood, genre, country, size, exclude, cap, discover, artist = true }) {
     const P = profile();
     const pool = newPool();
-    await Promise.all([
-      addMixes(pool, seeds),
-      artist && !mood && seeds[0] ? addArtist(pool, seeds[0], country) : null,
-      mood ? addMood(pool, mood, P) : null,
-    ]);
-    return polish(pick(pool, P, { size, exclude, seeds, mood, cap, discover }), country);
+    const explore = !!(mood || genre);
+    if (explore) await addExplore(pool, exploreQueries(mood, genre, P, country));
+    else await Promise.all([addMixes(pool, seeds), artist && seeds[0] ? addArtist(pool, seeds[0], country) : null]);
+    return polish(pick(pool, P, { size, exclude, seeds, mood, genre, cap, discover, explore }), country);
   }
   // Label uploads ("T-Series") don't name the singer: look them up in Apple's catalog.
   // Waits up to 2.5s; lookups still running finish in the background for next time.
@@ -272,29 +325,48 @@ export function createRecommender({ online, state, save, log = console }) {
 
   // ---------------------------------------------------------------- public
   const label = (id) => { const t = cat(id); return t ? `${t.title}` : ''; };
-  async function home({ country, mood, current }) {
+  // Starting songs from different artists, so one favourite artist can't fill every list.
+  const byDifferentArtists = (ids, n) => {
+    const out = [], seen = new Set();
+    for (const id of ids) {
+      const t = cat(id);
+      if (!t) continue;
+      const a = artistKeys(t);
+      if (a.some((k) => seen.has(k))) continue;
+      a.forEach((k) => seen.add(k));
+      out.push(id);
+      if (out.length >= n) break;
+    }
+    return out;
+  };
+
+  async function home({ country, mood, genre, current }) {
     const P = profile();
     const b = bucketOf();
     mood = MOODS[mood] ? mood : null;
+    genre = GENRES[genre] ? genre : null;
+    const explore = !!(mood || genre);
     const session = sessionSeeds();
-    const nowSeeds = uniq([current, ...session, ...topSongs(P.HS[b], 3), ...topSongs(P.songs, 3)]).filter(cat).slice(0, 3);
-    if (!nowSeeds.length && !mood) return { sections: [], learning: true };
+    const nowSeeds = byDifferentArtists(uniq([current, ...session, ...topSongs(P.HS[b], 8), ...topSongs(P.songs, 12)]), 3);
+    if (!nowSeeds.length && !explore) return { sections: [], learning: true };
     const last = lastEnjoyed();
-    const tops = topSongs(P.songs, 4);
+    const tops = byDifferentArtists(topSongs(P.songs, 20), 3);
     const [now, more0, disc0] = await Promise.all([
-      vibeList({ seeds: nowSeeds, mood, country, size: 20, exclude: [current] }),
+      explore ? vibeList({ mood, genre, country, size: 20, exclude: [current] }) : vibeList({ seeds: nowSeeds, country, size: 20, exclude: [current] }),
       last && !nowSeeds.slice(0, 1).includes(last) ? vibeList({ seeds: [last], country, size: 24, exclude: [current], artist: false }) : [],
-      tops.length ? vibeList({ seeds: tops.slice(0, 3), country, size: 24, exclude: [current], discover: true, artist: false }) : [],
+      tops.length ? vibeList({ seeds: tops, country, size: 24, exclude: [current], discover: true, artist: false }) : [],
     ]);
     // don't show the same song in two sections
     const seen = new Set(now.map(songKey));
     const fresh = (list) => list.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 12);
     const more = fresh(more0), disc = fresh(disc0);
     const based = uniq(nowSeeds).slice(0, 2).map(label).filter(Boolean);
+    const name = [mood && MOODS[mood].label, genre && GENRES[genre].label].filter(Boolean).join(' · ');
     const sections = [{
       id: 'now',
-      title: mood ? `${MOODS[mood].label} for you` : `Your ${BUCKETS[b]} vibe`,
-      sub: mood ? `${MOODS[mood].label} songs from artists and sounds you like` : session.length || current ? `Based on ${based.join(' and ')}, what you've played just now` : `What you usually enjoy in the ${BUCKETS[b]}`,
+      title: explore ? name : `Your ${BUCKETS[b]} vibe`,
+      sub: explore ? 'From playlists people made for this, picked toward what you like'
+        : session.length || current ? `Based on ${based.join(' and ')}, what you've played just now` : `What you usually enjoy in the ${BUCKETS[b]}`,
       tracks: now,
     }];
     if (more.length) sections.push({ id: 'more', title: `Because you played ${label(last)}`, sub: 'Songs people play with it', tracks: more });
@@ -302,11 +374,11 @@ export function createRecommender({ online, state, save, log = console }) {
     return { sections, bucket: BUCKETS[b] };
   }
   // Songs to keep playing after `seed`: its Mix, your last few songs, and its artist.
-  async function radio({ seed, mood, country, exclude = [] }) {
+  async function radio({ seed, country, exclude = [] }) {
     const t = cat(seed);
     if (!t) throw Object.assign(new Error('Unknown song'), { status: 404 });
-    const seeds = uniq([seed, ...sessionSeeds(2).filter((x) => x !== seed)]).slice(0, 3);
-    return vibeList({ seeds, mood: MOODS[mood] ? mood : null, country, size: 25, exclude, cap: 3 });
+    const seeds = byDifferentArtists(uniq([seed, ...sessionSeeds(4).filter((x) => x !== seed)]), 3);
+    return vibeList({ seeds, country, size: 25, exclude, cap: 2 });
   }
   const referenced = () => [...state.listens.slice(0, 1500).map((l) => l.id), ...state.dislikes];
 
@@ -326,5 +398,9 @@ export function createRecommender({ online, state, save, log = console }) {
       .map(([id, w]) => ({ ...cat(id), w: Math.round(w * 10) / 10 }));
   }
 
-  return { recordListen, setDislike, home, radio, referenced, topTaste, moods: Object.entries(MOODS).map(([id, m]) => ({ id, label: m.label })) };
+  return {
+    recordListen, setDislike, home, radio, referenced, topTaste,
+    moods: Object.entries(MOODS).map(([id, m]) => ({ id, label: m.label })),
+    genres: Object.entries(GENRES).map(([id, g]) => ({ id, label: g.label })),
+  };
 }

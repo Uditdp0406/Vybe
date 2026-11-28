@@ -58,7 +58,9 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     try {
       const now = Date.now();
       for (const [k, e] of Object.entries(JSON.parse(await fs.readFile(MIXES_FILE, 'utf8')))) {
-        if (k.startsWith('mix:') && e.exp > now && Array.isArray(e.v)) apiCache.m.set(k, { v: e.v.map((t) => remember(t)), exp: e.exp });
+        if (!(e.exp > now && Array.isArray(e.v))) continue;
+        if (k.startsWith('pls:') || k.startsWith('plraw:')) apiCache.m.set(k, e); // playlists / raw videos, not songs
+        else if (k.startsWith('mix:')) apiCache.m.set(k, { v: e.v.map((t) => remember(t)), exp: e.exp });
       }
     } catch {}
     try {
@@ -500,7 +502,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   // Turn YouTube titles like 'Dunki: O Maahi (Full Video) | Shah Rukh Khan | Pritam | Arijit Singh'
   // or 'LYRICAL: Kaise Hua | Kabir Singh' into a song title, artist and (sometimes) album.
   const NOISE = /\b(official|full|lyric(al|s)?|audio|video|song|music video|visuali[sz]er|hd|4k|hq|with lyrics|title track|from)\b/i;
-  const NOISE_TAIL = /(\s+(full|official|lyric(al|s)?|video|audio|song|songs|hd|4k|8k|hq|with|lyrics|music|visuali[sz]er))+\s*$/i;
+  const NOISE_TAIL = /(\s+(full|official|lyric(al|s)?|video|audio|song|songs|hd|4k|8k|hq|with|lyrics|music|visuali[sz]er|mv|m\/v)|["“”']+)+\s*$/i;
   function parseVideoTitle(raw, channel) {
     let t = String(raw || '').replace(/[“”]/g, '"')
       // the same noise in Hindi script: "(पूरा वीडियो गाना)" = full video song, "एचडी" = HD
@@ -527,8 +529,20 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       const colon = head.match(/^([^:]{2,40}):\s+(.+)$/);
       if (colon) { album = colon[1].trim(); title = colon[2].trim(); }
     }
-    title = title.replace(/[([]\s*[)\]]/g, '').replace(/\s*['"]+\s*$/, '').replace(/^\s*['"]+/, '').replace(/^"([^"]+)"$/, '$1').replace(/\s+(ft|feat|featuring)\.?\s.+$/i, '').replace(/\s{2,}/g, ' ').trim();
+    title = title.replace(/[([]\s*[)\]]/g, '').replace(/\s*['"]+\s*$/, '').replace(/^\s*['"]+/, '').replace(/^"([^"]+)"$/, '$1').replace(/\s+(ft|feat|featuring)\.?\s.+$/i, '')
+      .replace(NOISE_TAIL, '').replace(/[\s\-–—:]+$/, '').replace(/\s{2,}/g, ' ').trim(); // "Zinda Lyric Video" -> "Zinda"
     if (!artist) artist = parts.slice(1).flatMap((p) => p.split(/,|&/)).map((s) => s.trim()).find(isArtist) || ch;
+    // "Softly Karan Aujla": a known singer's name stuck on the end of the title is the artist.
+    // (Two-word names or longer, so a title ending in an ordinary word isn't cut.)
+    const words = title.split(' ');
+    for (let k = Math.min(3, words.length - 1); k >= 2; k--) {
+      const tail = words.slice(-k).join(' ');
+      // a known singer, or the uploader's own name ("Asla Mankirt Aulakh" by Mankirt Aulakh)
+      if (!isArtist(tail) && !(ch && norm(tail) === norm(ch))) continue;
+      title = words.slice(0, -k).join(' ');
+      if (!artist || LABEL.test(artist) || !isArtist(artist)) artist = tail;
+      break;
+    }
     return { title: title || String(raw || 'Unknown'), artist, album };
   }
 
@@ -689,9 +703,69 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     clearTimeout(mixesTimer);
     mixesTimer = setTimeout(async () => {
       const now = Date.now(), out = {};
-      for (const [k, e] of apiCache.m) if (k.startsWith('mix:') && e.exp > now) out[k] = e;
+      for (const [k, e] of apiCache.m) if (/^(mix|plraw|pls):/.test(k) && e.exp > now) out[k] = e;
       try { await fs.writeFile(MIXES_FILE + '.tmp', JSON.stringify(out)); await fs.rename(MIXES_FILE + '.tmp', MIXES_FILE); } catch {}
     }, 2000);
+  }
+
+  // ---- curated playlists (for moods and genres)
+  // People's playlists like "chill punjabi songs" hold dozens of artists that fit one mood,
+  // which makes a far better source for a mood than searching song titles.
+  const ytHeaders = { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Cookie: 'SOCS=CAI; PREF=hl=en&gl=IN' };
+  async function ytData(url) {
+    const res = await fetch(url, { headers: ytHeaders, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error('YouTube HTTP ' + res.status);
+    const m = (await res.text()).match(/var ytInitialData = (\{.*?\});<\/script>/s);
+    if (!m) throw new Error('YouTube page changed');
+    return JSON.parse(m[1]);
+  }
+  function walkData(o, fn) {
+    if (!o || typeof o !== 'object') return;
+    fn(o);
+    for (const k in o) walkData(o[k], fn);
+  }
+  /** Playlists matching a search: [{ id, title }]. */
+  async function ytPlaylistSearch(q) {
+    const key = 'pls:' + q.toLowerCase();
+    const hit = apiCache.get(key);
+    if (hit) return hit;
+    const d = await ytData(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAw%253D%253D&hl=en`);
+    const out = [];
+    walkData(d, (o) => {
+      const l = o.lockupViewModel;
+      if (l?.contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST' && l.contentId) out.push({ id: l.contentId, title: l.metadata?.lockupMetadataViewModel?.title?.content || '' });
+      if (o.playlistRenderer?.playlistId) out.push({ id: o.playlistRenderer.playlistId, title: o.playlistRenderer.title?.simpleText || '' });
+    });
+    const lists = out.filter((p) => /^(PL|OLAK)/.test(p.id));
+    apiCache.set(key, lists, 24 * 3600 * 1000);
+    saveMixes();
+    return lists;
+  }
+  /** The songs in a playlist (first page, up to ~100). */
+  // Cached as YouTube gave it (raw titles), and turned into songs on each use, so better
+  // title cleaning applies straight away instead of after the cache expires.
+  async function ytPlaylist(id) {
+    const key = 'plraw:' + id;
+    const hit = apiCache.get(key);
+    if (hit) return hit.map((v) => remember(mapVideo(v)));
+    const d = await ytData(`https://www.youtube.com/playlist?list=${encodeURIComponent(id)}&hl=en`);
+    const vids = [];
+    walkData(d, (o) => {
+      const l = o.lockupViewModel;
+      if (l?.contentId && /^[A-Za-z0-9_-]{11}$/.test(l.contentId) && l.contentType !== 'LOCKUP_CONTENT_TYPE_PLAYLIST') {
+        let duration = null;
+        walkData(l.contentImage, (x) => { const t = x.thumbnailBadgeViewModel?.text; if (!duration && /^\d+:\d\d(:\d\d)?$/.test(t || '')) duration = hms(t); });
+        const meta = l.metadata?.lockupMetadataViewModel;
+        vids.push({ id: l.contentId, title: meta?.title?.content || '', channel: meta?.metadata?.contentMetadataViewModel?.metadataRows?.[0]?.metadataParts?.[0]?.text?.content || null, duration });
+      }
+      const v = o.playlistVideoRenderer; // older page layout
+      if (v?.videoId) vids.push({ id: v.videoId, title: v.title?.runs?.[0]?.text || '', channel: v.shortBylineText?.runs?.[0]?.text || null, duration: Number(v.lengthSeconds) || null });
+    });
+    const seen = new Set();
+    const raw = vids.filter((v) => v.title && v.duration >= 90 && v.duration <= 9 * 60 && !seen.has(v.id) && seen.add(v.id));
+    apiCache.set(key, raw, 24 * 3600 * 1000);
+    saveMixes();
+    return raw.map((v) => remember(mapVideo(v)));
   }
 
   async function searchYouTube(q) {
@@ -842,6 +916,6 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   return {
     loadCatalog, saveCatalog, remember, isOnlineId, catalog,
     search, searchYouTube, album, artist, artistImage, charts, getTrack, lookupTracks,
-    resolve, stream, ensureYtdlp, ytMix, findVideoId, BAD, resolveVideo, resolvedTrack,
+    resolve, stream, ensureYtdlp, ytMix, ytPlaylistSearch, ytPlaylist, findVideoId, BAD, resolveVideo, resolvedTrack, isArtist,
   };
 }

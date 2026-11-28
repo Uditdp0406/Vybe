@@ -60,7 +60,7 @@ object NodeRunner {
             "VYBE_EXTRACTOR" to "http://127.0.0.1:$EXTRACTOR_PORT",
             "VYBE_LOG" to logFile(context).absolutePath, // native code copies Node's output here
             "MUSIC_DIR" to music.absolutePath,
-            "COUNTRY" to (Locale.getDefault().country.takeIf { it.length == 2 } ?: "IN"),
+            "COUNTRY" to "IN", // India by default; change it in the app
             "HOME" to context.filesDir.absolutePath,
             "TMPDIR" to context.cacheDir.absolutePath,
         )

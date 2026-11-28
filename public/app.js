@@ -44,8 +44,8 @@ async function api(url, opts = {}) {
 
 // region for charts + catalog
 const COUNTRIES = { US: 'United States', IN: 'India', GB: 'United Kingdom', CA: 'Canada', AU: 'Australia', IE: 'Ireland', NZ: 'New Zealand', DE: 'Germany', FR: 'France', ES: 'Spain', IT: 'Italy', NL: 'Netherlands', SE: 'Sweden', NO: 'Norway', PL: 'Poland', TR: 'Türkiye', BR: 'Brazil', MX: 'Mexico', AR: 'Argentina', CO: 'Colombia', JP: 'Japan', KR: 'South Korea', ID: 'Indonesia', PH: 'Philippines', SG: 'Singapore', MY: 'Malaysia', TH: 'Thailand', VN: 'Vietnam', AE: 'UAE', SA: 'Saudi Arabia', EG: 'Egypt', NG: 'Nigeria', ZA: 'South Africa', KE: 'Kenya', PK: 'Pakistan' };
-let country = store.get('country', null) || ((navigator.language || '').split('-')[1] || 'US').toUpperCase();
-if (!COUNTRIES[country]) country = 'US';
+let country = store.get('country', null) || 'IN'; // India by default (the server can say otherwise)
+if (!COUNTRIES[country]) country = 'IN';
 const withCountry = (url) => url + (url.includes('?') ? '&' : '?') + 'country=' + country;
 
 // small client cache for catalog calls (fast back/forward)
@@ -63,6 +63,9 @@ async function cachedApi(url, ttl = 10 * 60 * 1000) {
 // ---------------------------------------------------------------- icons
 const P_ = {
   play: 'M8 5.1v13.8a.6.6 0 0 0 .9.5l11-6.9a.6.6 0 0 0 0-1L8.9 4.6a.6.6 0 0 0-.9.5z',
+  prev: 'M6 5h2v14H6zm3.5 7L19 5v14z',
+  next: 'M16 5h2v14h-2zm-1.5 7L5 19V5z',
+  chevronDown: 'M5.6 8.6 12 15l6.4-6.4L17 7.2l-5 5-5-5z',
   pause: 'M6 4.5h4v15H6zm8 0h4v15h-4z',
   note: 'M10 4v10.6A3.5 3.5 0 1 0 12 18V8h6V4z',
   more: 'M5 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm7 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm7 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z',
@@ -459,7 +462,7 @@ $('#shuffleBtn').onclick = () => setShuffle(!P.shuffle);
 $('#repeatBtn').onclick = cycleRepeat;
 $('#muteBtn').onclick = toggleMute;
 $('#nowLike').onclick = () => P.current && toggleLike(P.current);
-$('#nowCover').onclick = () => { const t = T(P.current); if (t) location.hash = albumHref(t) || artistHref(t); };
+// Tapping the song in the player opens the Now Playing page (see lyrics.js).
 $('#queueBtn').onclick = () => toggleQueue();
 $('#closeQueue').onclick = () => toggleQueue(false);
 

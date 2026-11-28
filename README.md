@@ -74,9 +74,9 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 
 By default Vybe only listens on `127.0.0.1`, so only your computer can reach it. To play from your phone on the **same home Wi‑Fi**, set `"host": "0.0.0.0"` in `config.json` (or run `HOST=0.0.0.0 npm start`). Then open `http://<your-computer's-LAN-IP>:4848` on the phone. There's no login, so don't do this on public networks.
 
-## Lyrics
+## Now Playing and lyrics
 
-Tap the lyrics button in the player (or press **Y**) to see the words as the song plays: the current line lights up and the text scrolls along. Tap any line to jump there.
+Tap the song in the player (on a phone, anywhere on the player) to open **Now Playing**: big artwork, the controls, the lyrics following the song, and what's up next. The lyrics button (or **Y**) opens it at the lyrics. In the lyrics, the current line lights up and the text scrolls along; tap any line to jump there. On Android, Back closes the page.
 
 - Lyrics come from [LRCLIB](https://lrclib.net), a free, open lyrics database. A dot on the lyrics button means the song has timed lyrics.
 - Hindi, Punjabi and other songs often come in two versions: in English letters and in the song's own script. Switch with the **Aa → अ** button; Vybe remembers your choice.
@@ -85,7 +85,7 @@ Tap the lyrics button in the player (or press **Y**) to see the words as the son
 
 ## Recommendations that follow your vibe
 
-Home shows **Your vibe right now** (or *Your evening vibe*, etc.), **Because you played …** and **Discover something new**. Tap a mood (Chill, Party, Romantic, Sad, Workout, Focus) to steer them; **Auto** goes by your listening alone.
+Home shows **Your vibe right now** (or *Your evening vibe*, etc.), **Because you played …** and **Discover something new**. Tap a **mood** (Chill, Party, Romantic, Sad, Workout, Focus) and/or a **genre** (Bollywood, Punjabi, English pop, Hip-hop, Desi hip-hop, Indie, Lo-fi, Sufi, Retro, EDM, K-pop, Tamil & Telugu) to steer them; they combine, so Chill + Punjabi gives chill Punjabi songs. **Auto** goes by your listening alone.
 
 What Vybe learns from, all kept in `data/state.json` on your computer:
 
@@ -96,7 +96,7 @@ What Vybe learns from, all kept in `data/state.json` on your computer:
 
 Recent listening counts more than old listening. Songs your friend picks during *Listen together* don't count as your taste.
 
-New songs come from YouTube Mixes (songs people play together, which captures mood and energy much better than genre tags), your favourite artists' popular songs, and, for a mood, searches like "<artist you like> chill songs". Compilations, live versions, covers and remixes are filtered out unless your mood asks for them. Uploads by film labels (T-Series, Zee, Sony…) are matched to the catalog song so you see the real singers; uploads with Hindi-script titles can't be matched and keep the label's name. If YouTube changes its Mix page, Vybe falls back to yt-dlp (a few seconds slower).
+For your own vibe, new songs come from YouTube Mixes (songs people play together, which captures mood and energy much better than genre tags) started from favourites by *different* artists, plus your favourite artists' popular songs. For a mood or genre, they come from playlists people made for it (like "chill punjabi songs", in the languages you listen to); a song found in several of those playlists ranks higher, and your taste only nudges the picks. Every list has at most two songs per artist (counting every credited artist, producers included) and only a share from artists you already play, so one favourite can't take over. Compilations, live versions, covers and remixes are filtered out unless your mood asks for them. Uploads by film labels (T-Series, Zee, Sony…) are matched to the catalog song so you see the real singers; uploads with Hindi-script titles can't be matched and keep the label's name. If YouTube changes its Mix page, Vybe falls back to yt-dlp (a few seconds slower).
 
 Your **Blend** taste code uses the same learning, so skipped and "Not interested" songs stay out of it.
 

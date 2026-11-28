@@ -6,7 +6,6 @@ import android.os.Binder
 import android.os.IBinder
 import vybe.extractor.Extractor
 import vybe.extractor.ExtractorServer
-import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
@@ -27,7 +26,7 @@ class NodeService : Service() {
                 return@thread
             }
             runCatching {
-                Extractor.init(Locale.getDefault().country.takeIf { it.length == 2 } ?: "IN")
+                Extractor.init("IN")
                 ExtractorServer(NodeRunner.EXTRACTOR_PORT).start(30_000, true)
             }.onFailure { NodeRunner.log(this, "[Vybe] Extractor failed to start: $it") }
             runCatching { NodeRunner.start(this) }

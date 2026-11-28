@@ -123,7 +123,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Back goes back inside Vybe first")
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+        // Let the page close an open panel (like Now Playing) first.
+        web.evaluateJavascript("(window.vybeBack && window.vybeBack()) ? 'handled' : ''") { r ->
+            if (r?.contains("handled") == true) return@evaluateJavascript
+            if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+        }
     }
 
     override fun onDestroy() {

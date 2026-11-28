@@ -43,17 +43,20 @@ addEventListener('pagehide', () => finishListen('leave'));
 
 // ---------------------------------------------------------------- moods
 const MOOD_LIST = [['', 'Auto'], ['chill', 'Chill'], ['party', 'Party'], ['romantic', 'Romantic'], ['sad', 'Sad'], ['workout', 'Workout'], ['focus', 'Focus']];
+// Genres combine with moods: Chill + Punjabi = chill Punjabi songs.
+const GENRE_LIST = [['', 'Any genre'], ['bollywood', 'Bollywood'], ['punjabi', 'Punjabi'], ['pop', 'English pop'], ['hiphop', 'Hip-hop'], ['desihiphop', 'Desi hip-hop'], ['indie', 'Indie'], ['lofi', 'Lo-fi'], ['sufi', 'Sufi'], ['retro', 'Retro'], ['edm', 'EDM'], ['kpop', 'K-pop'], ['south', 'Tamil & Telugu']];
 let mood = store.get('mood', '');
-const moodName = () => (MOOD_LIST.find(([m]) => m === mood) || MOOD_LIST[0])[1];
+let genre = store.get('genre', '');
+const moodName = () => [MOOD_LIST.find(([m]) => m && m === mood)?.[1], GENRE_LIST.find(([g]) => g && g === genre)?.[1]].filter(Boolean).join(' · ');
 
 // ---------------------------------------------------------------- Home: your vibe
 const recLists = new Map(); // section id -> { ids, title }
 let homeCache = null;       // { key, at, data }
-const homeKey = () => `${mood}|${P.current || ''}|${country}`;
+const homeKey = () => `${mood}|${genre}|${P.current || ''}|${country}`;
 async function getHomeRecs(force) {
   const key = homeKey();
   if (!force && homeCache && homeCache.key === key && Date.now() - homeCache.at < 5 * 60 * 1000) return homeCache.data;
-  const q = new URLSearchParams({ mood });
+  const q = new URLSearchParams({ mood, genre });
   if (P.current && isOnline(P.current)) q.set('current', P.current);
   const data = await api(withCountry(`/api/recs/home?${q}`));
   for (const s of data.sections) register(s.tracks);
@@ -76,18 +79,23 @@ function vibeSectionsHtml(data) {
       <div class="grid row">${s.tracks.map((t, i) => recCard(s.id, t, i)).join('')}</div>`;
   }).join('');
 }
+let vibeSeq = 0; // only the newest request may draw (tapping two chips quickly)
 async function renderVibeHome(force) {
   const box = $('#vibeHome');
   if (!box) return;
-  box.innerHTML = `<div class="vibe-moods" role="radiogroup" aria-label="Mood">${MOOD_LIST.map(([m, label]) =>
-    `<button class="chip ${m === mood ? 'active' : ''}" data-mood="${m}" role="radio" aria-checked="${m === mood}">${label}</button>`).join('')}</div>
-    <div id="vibeSections"><h2 class="section">${mood ? `${esc(moodName())} for you` : 'Your vibe'}</h2><div class="vibe-loading"><div class="spinner"></div><span>Finding songs for your vibe…</span></div></div>`;
+  const seq = ++vibeSeq;
+  const chips = (list, cur, attr, name) => `<div class="vibe-moods" role="radiogroup" aria-label="${name}"><span class="chips-label">${name}</span>${list.map(([v, label]) =>
+    `<button class="chip ${v === cur ? 'active' : ''}" ${attr}="${v}" role="radio" aria-checked="${v === cur}">${label}</button>`).join('')}</div>`;
+  box.innerHTML = `${chips(MOOD_LIST, mood, 'data-mood', 'Mood')}${chips(GENRE_LIST, genre, 'data-genre', 'Genre')}
+    <div id="vibeSections"><h2 class="section">${moodName() ? esc(moodName()) : 'Your vibe'}</h2><div class="vibe-loading"><div class="spinner"></div><span>Finding songs for your vibe…</span></div></div>`;
   try {
     const data = await getHomeRecs(force);
+    if (seq !== vibeSeq) return;
     const el = $('#vibeSections');
     if (el) el.innerHTML = vibeSectionsHtml(data);
     updatePlayingMarks();
   } catch (e) {
+    if (seq !== vibeSeq) return;
     const el = $('#vibeSections');
     if (el) el.innerHTML = `<p class="sec-sub">Couldn't load recommendations: ${esc(e.message)}</p>`;
   }
@@ -98,6 +106,8 @@ const recCtx = (sec) => ({ type: 'vibe', id: sec, name: recLists.get(sec)?.title
 view.addEventListener('click', (e) => {
   const m = e.target.closest('[data-mood]');
   if (m) { mood = m.dataset.mood; store.set('mood', mood); return renderVibeHome(); }
+  const g = e.target.closest('[data-genre]');
+  if (g) { genre = g.dataset.genre; store.set('genre', genre); return renderVibeHome(); }
   const sp = e.target.closest('[data-rec-play]');
   if (sp) { const l = recLists.get(sp.dataset.recPlay); if (l) playList(l.ids, P.shuffle ? -1 : 0, recCtx(sp.dataset.recPlay)); return; }
   const c = e.target.closest('.rec-card');
@@ -130,7 +140,7 @@ function radioSeed() {
   return D.history.find((h) => isOnline(h.id))?.id || null;
 }
 async function fetchRadio(seed, exclude) {
-  const r = await api(withCountry('/api/recs/radio'), { method: 'POST', body: { seed, mood, exclude, meta: metaFor([seed]) } });
+  const r = await api(withCountry('/api/recs/radio'), { method: 'POST', body: { seed, exclude, meta: metaFor([seed]) } });
   register(r.tracks);
   return r.tracks.map((t) => t.id);
 }
