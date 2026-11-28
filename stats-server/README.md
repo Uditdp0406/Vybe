@@ -5,7 +5,7 @@ A tiny counter that tells you how many people use Vybe. It runs for free as a Cl
 - total installs
 - people active today, this week and this month, with a daily chart
 - which versions people run
-- one row per install: name (if given), phone, Android version, app version, country, first and last seen, and how many days it was opened
+- one row per install: name (if given), phone, Android version, app version, country, first and last seen (India time), and how many check-ins it sent
 
 The app only checks in if the user leaves sharing on (they're asked on first launch, and can turn it off in Settings, which deletes their row). It never sends what anyone plays or searches.
 
@@ -27,7 +27,7 @@ This opens the browser so you can let wrangler use your Cloudflare account.
 npx wrangler d1 create vybe-stats
 ```
 
-Copy the `database_id` it prints into `wrangler.toml` (replacing the zeros). Then create the tables:
+Copy the `database_id` it prints into `wrangler.toml` (replacing the zeros). Then create the tables (run this again after updating, it only adds what is missing):
 
 ```powershell
 npx wrangler d1 execute vybe-stats --remote --file=schema.sql
@@ -49,7 +49,7 @@ It prints an address like `https://vybe-stats.<your-name>.workers.dev`. Put that
 
 ## See your numbers
 
-Open the address in a browser. When it asks you to sign in, type anything as the username and your dashboard password.
+Open the address in a browser and sign in with your dashboard password. The browser stays signed in for 30 days; use **Sign out** at the top to end it sooner. After 8 wrong passwords from the same address, sign-in is blocked for 15 minutes. Changing the password signs every browser out.
 
 ## Good to know
 

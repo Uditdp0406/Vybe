@@ -17,3 +17,10 @@ CREATE TABLE IF NOT EXISTS active_days (
   id TEXT NOT NULL,
   PRIMARY KEY (day, id)
 );
+
+-- Wrong dashboard passwords, to slow down guessing (kept 15 minutes)
+CREATE TABLE IF NOT EXISTS login_fails (
+  ip TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS login_fails_ip ON login_fails (ip);
