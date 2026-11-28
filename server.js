@@ -301,10 +301,11 @@ app.get('/api/artist/:id/image', async (req, res) => {
   res.set('Cache-Control', 'public, max-age=86400').redirect(url);
 });
 app.get('/api/track/:id', wrap((req) => online.getTrack(req.params.id, country(req))));
-// Resolve ahead of time so the next song starts instantly.
+// Find and download the next song ahead of time so it starts instantly.
 app.post('/api/prepare/:id', wrap(async (req) => {
   if (!online.isOnlineId(req.params.id)) return { ok: true };
   const r = await online.resolve(req.params.id, country(req));
+  online.warm(r.ytId, r.stream); // and download it, once the current song has finished downloading
   return { ok: true, ytId: r.ytId };
 }));
 

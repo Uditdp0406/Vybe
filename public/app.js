@@ -338,13 +338,34 @@ function setLoading(on) { $('#playBtn').classList.toggle('loading', on); }
 audio.volume = P.muted ? 0 : P.volume;
 audio.addEventListener('play', () => { renderControls(); updatePlayingMarks(); });
 audio.addEventListener('playing', () => { setLoading(false); P.failures = 0; prefetchNext(); });
-audio.addEventListener('waiting', () => setLoading(true));
-audio.addEventListener('canplay', () => setLoading(false));
+// If the song is stuck loading for a while mid-play (a dropped connection), reconnect and carry
+// on from the same second, rather than sitting there.
+let stallTimer = 0, resumes = 0;
+function resumeHere() {
+  const id = P.current, at = audio.currentTime;
+  if (!id || !isOnline(id) || resumes >= 3) return false;
+  resumes++;
+  audio.src = streamUrl(id) + (streamUrl(id).includes('?') ? '&' : '?') + 'retry=' + Date.now();
+  audio.addEventListener('loadedmetadata', () => { if (at) audio.currentTime = at; }, { once: true });
+  audio.play().catch(() => {});
+  return true;
+}
+audio.addEventListener('waiting', () => {
+  setLoading(true);
+  clearTimeout(stallTimer);
+  stallTimer = setTimeout(() => { if (!audio.paused && audio.readyState < 3 && audio.currentTime > 0) resumeHere(); }, 8000);
+});
+audio.addEventListener('canplay', () => { setLoading(false); clearTimeout(stallTimer); });
+audio.addEventListener('playing', () => clearTimeout(stallTimer));
+audio.addEventListener('pause', () => clearTimeout(stallTimer));
+window.addEventListener('vybe:load', () => { resumes = 0; clearTimeout(stallTimer); });
 audio.addEventListener('pause', () => { renderControls(); updatePlayingMarks(); savePlayer(); });
 // While listening together, only the person in control moves on to the next song.
 audio.addEventListener('ended', () => { if (window.vybeFollowing?.()) return; next(true); });
 audio.addEventListener('error', async () => {
   if (!audio.src || !P.current) return;
+  // It broke partway through: pick it up again from the same second instead of skipping it.
+  if (audio.currentTime > 1 && resumeHere()) return;
   setLoading(false);
   const id = P.current, t = T(id);
   let why = '';

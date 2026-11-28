@@ -788,7 +788,9 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     if (title && vt.includes(title)) s += 30; else s -= 25;
     const firstArtist = norm(String(t.artist).split(/,|&| x | and /i)[0]);
     if (firstArtist && (ch.includes(firstArtist) || vt.includes(firstArtist))) s += 20;
-    if (/ - topic$/i.test(e.channel || e.uploader || '')) s += 18;
+    // Official "Artist - Topic" uploads carry the studio audio; music videos often add intros,
+    // dialogue or a lower-quality mix.
+    if (/ - topic$/i.test(e.channel || e.uploader || '')) s += 28;
     if (/vevo/i.test(e.channel || '')) s += 8;
     if (/official (audio|video|music video)|audio/i.test(e.title || '')) s += 6;
     const orig = norm(`${t.title} ${t.album}`);
@@ -808,6 +810,16 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     return t.ytId;
   }
 
+  // Best sound first: YouTube's Opus audio (~130-160 kbps) sounds clearer than its AAC at the
+  // same size. Never the low-bitrate copies (48-70 kbps) when a better one exists, and never
+  // the volume-squashed "DRC" copies.
+  const AUDIO_FORMAT = [
+    'bestaudio[acodec=opus][abr>=96][format_id!*=drc]',
+    'bestaudio[ext=m4a][abr>=96][format_id!*=drc]',
+    'bestaudio[format_id!*=drc]',
+    'bestaudio/best',
+  ].join('/');
+
   async function streamInfo(ytId) {
     const hit = streamCache.get(ytId);
     if (hit) return hit;
@@ -820,7 +832,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       if (!x?.url) throw new Error('No playable audio stream');
       info = { url: x.url, headers: x.headers || {}, mime: x.mime || 'audio/mp4', size: x.size || null, duration: x.duration || null };
     } else {
-      const args = ['-f', 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best', '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`];
+      const args = ['-f', AUDIO_FORMAT, '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`];
       let j;
       try { j = await ytJson(['--extractor-args', 'youtube:player_client=visionos', ...args]); }
       catch { j = await ytJson(args); }
@@ -902,12 +914,153 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     } catch { res.destroy(); }
   }
 
+  // ---------------------------------------------------------------- whole-song downloads
+  // A song is only ~4 MB and YouTube sends it in about a second, so instead of streaming it
+  // from YouTube while it plays (where every hiccup in the connection stalls the music), Vybe
+  // downloads the whole song into memory as soon as it starts and plays it from there. The
+  // next song in the queue is downloaded ahead of time, so it starts instantly too.
+  const MAX_SONG_BYTES = 40 * 1024 * 1024; // longer things (hour-long mixes) are streamed as before
+  const KEEP_SONGS = Number(process.env.VYBE_AUDIO_CACHE) || 6; // songs kept in memory
+  const downloads = new Map(); // ytId -> Download, oldest first
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  class Download {
+    constructor(ytId, s) {
+      this.ytId = ytId; this.s = s;
+      this.buf = null; this.have = 0; this.total = 0;
+      this.done = false; this.error = null; this.waiters = [];
+      this.ac = new AbortController();
+      this.started = this.run();
+    }
+    wake() { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
+    more() { return new Promise((r) => this.waiters.push(r)); }
+    get(a, b) {
+      return fetch(this.s.url, { headers: { ...this.s.headers, 'User-Agent': this.s.headers['User-Agent'] || UA, Range: `bytes=${a}-${b}` }, signal: this.ac.signal });
+    }
+    async run() {
+      let fails = 0;
+      while (!this.done) {
+        try {
+          const end = this.total ? Math.min(this.total - 1, this.have + CHUNK - 1) : this.have + CHUNK - 1;
+          const r = await this.get(this.have, end);
+          if (r.status === 403 || r.status === 410) {
+            // the link expired: get a fresh one; it must be the same file to carry on
+            r.body?.cancel();
+            streamCache.m.delete(this.ytId);
+            const fresh = await streamInfo(this.ytId);
+            if (this.total && fresh.size && fresh.size !== this.total) throw Object.assign(new Error('the audio changed'), { fatal: true });
+            this.s = fresh;
+            if (++fails > 3) throw new Error('stream expired');
+            continue;
+          }
+          if (r.status !== 206) { r.body?.cancel(); throw new Error('Upstream HTTP ' + r.status); }
+          if (!this.buf) {
+            this.total = Number((r.headers.get('content-range') || '').split('/')[1]) || this.s.size || 0;
+            if (!this.total || this.total > MAX_SONG_BYTES) { r.body?.cancel(); throw Object.assign(new Error('too big to keep'), { fatal: true, tooBig: true }); }
+            this.buf = Buffer.allocUnsafe(this.total);
+          }
+          for await (const c of Readable.fromWeb(r.body)) {
+            const n = Math.min(c.length, this.total - this.have);
+            c.copy(this.buf, this.have, 0, n);
+            this.have += n;
+            this.wake();
+          }
+          if (this.have >= this.total) this.done = true;
+          fails = 0;
+        } catch (e) {
+          if (this.ac.signal.aborted) return;
+          if (e.fatal || ++fails > 4) { this.error = e; this.wake(); startPending(); return; }
+          await sleep(400 * fails); // a blip in the connection: try again from where we got to
+        }
+      }
+      this.wake();
+      startPending();
+    }
+    stop() { this.ac.abort(); this.wake(); }
+  }
+
+  // Keep the most recent songs; forget the oldest.
+  function track(dl) {
+    downloads.delete(dl.ytId);
+    downloads.set(dl.ytId, dl);
+    while (downloads.size > KEEP_SONGS) {
+      const [oldest] = downloads.keys();
+      downloads.get(oldest).stop();
+      downloads.delete(oldest);
+    }
+  }
+  function download(ytId, s) {
+    let dl = downloads.get(ytId);
+    if (!dl || (dl.error && !dl.error.tooBig)) dl = new Download(ytId, s); // a too-long one stays streamed
+    track(dl);
+    return dl;
+  }
+
+  // Getting the next song ready waits for the current one to finish downloading, so they
+  // don't fight over the connection.
+  let pending = null;
+  function startPending() {
+    if (!pending || [...downloads.values()].some((d) => !d.done && !d.error)) return;
+    const { ytId, s } = pending;
+    pending = null;
+    download(ytId, s);
+  }
+  function warm(ytId, s) {
+    if (downloads.get(ytId) && !downloads.get(ytId).error) return;
+    pending = { ytId, s };
+    startPending();
+  }
+
+  // Wait until the player has taken what we sent (or has gone away).
+  const drained = (res) => new Promise((r) => {
+    const done = () => { res.off('drain', done); res.off('close', done); r(); };
+    res.on('drain', done); res.on('close', done);
+  });
+
+  // Answer the player's (range) request from the download, waiting for bytes as they arrive.
+  async function serveDownload(req, res, dl) {
+    while (!dl.buf && !dl.error) await dl.more();
+    if (dl.error) throw dl.error;
+    const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+    const start = m && m[1] ? Number(m[1]) : 0;
+    const end = Math.min(dl.total - 1, m && m[2] ? Number(m[2]) : dl.total - 1);
+    if (start >= dl.total) { res.status(416).set('Content-Range', `bytes */${dl.total}`).end(); return; }
+    res.status(m ? 206 : 200).set({
+      'Content-Type': dl.s.mime,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'Content-Length': String(end - start + 1),
+      ...(m ? { 'Content-Range': `bytes ${start}-${end}/${dl.total}` } : {}),
+    });
+    let pos = start;
+    while (pos <= end && !res.destroyed) {
+      if (pos < dl.have) {
+        const upto = Math.min(dl.have, end + 1);
+        if (!res.write(dl.buf.subarray(pos, upto))) await drained(res);
+        pos = upto;
+      } else if (dl.error) { res.destroy(); return; }
+      else await dl.more();
+    }
+    res.end();
+  }
+
   async function stream(req, res, id, country) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const { ytId, stream: s } = await resolve(id, country);
-      try { return await pipeStream(req, res, s); }
-      catch (e) {
-        if (e.expired && attempt === 0) { streamCache.m.delete(ytId); continue; }
+      try {
+        const dl = download(ytId, s);
+        const m = /bytes=(\d*)-/.exec(req.headers.range || '');
+        const start = m && m[1] ? Number(m[1]) : 0;
+        // A jump far past what's downloaded yet (a seek in the first second): fetch that part directly.
+        const farAhead = dl.buf && !dl.done && start > dl.have + 2 * 1024 * 1024;
+        if (!farAhead) {
+          try { return await serveDownload(req, res, dl); }
+          catch (e) { if (!e.tooBig || res.headersSent) throw e; } // too long to keep: stream it instead
+        }
+        return await pipeStream(req, res, s);
+      } catch (e) {
+        if (res.headersSent) return;
+        if ((e.expired || /expired/.test(e.message)) && attempt === 0) { streamCache.m.delete(ytId); downloads.delete(ytId); continue; }
         throw e;
       }
     }
@@ -916,6 +1069,6 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   return {
     loadCatalog, saveCatalog, remember, isOnlineId, catalog,
     search, searchYouTube, album, artist, artistImage, charts, getTrack, lookupTracks,
-    resolve, stream, ensureYtdlp, ytMix, ytPlaylistSearch, ytPlaylist, findVideoId, BAD, resolveVideo, resolvedTrack, isArtist,
+    resolve, stream, warm, ensureYtdlp, ytMix, ytPlaylistSearch, ytPlaylist, findVideoId, BAD, resolveVideo, resolvedTrack, isArtist,
   };
 }

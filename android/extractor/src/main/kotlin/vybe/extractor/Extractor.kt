@@ -45,9 +45,19 @@ object Extractor {
     /** Best audio-only stream that can be fetched with plain HTTP range requests. */
     fun stream(id: String): Map<String, Any?> {
         val info = StreamInfo.getInfo(yt, watchUrl(id))
-        val audio = info.audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.isUrl }
-        val best = audio.filter { it.format == MediaFormat.M4A }.maxByOrNull { it.averageBitrate }
-            ?: audio.maxByOrNull { it.averageBitrate }
+        val all = info.audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.isUrl }
+        // Skip the volume-squashed "DRC" copies when a normal one exists.
+        val audio = all.filterNot { "drc" in it.content.substringAfter("xtags=", "").substringBefore("&").lowercase() }
+            .ifEmpty { all }
+        // Bitrate in kbps as YouTube states it, falling back to the plain bitrate (in bits/s).
+        fun kbps(s: org.schabi.newpipe.extractor.stream.AudioStream): Int =
+            s.averageBitrate.takeIf { it > 0 } ?: s.bitrate.takeIf { it > 0 }?.div(1000) ?: 0
+        val opus = setOf(MediaFormat.WEBMA_OPUS, MediaFormat.OPUS, MediaFormat.WEBMA)
+        // Best sound first: Opus (~130-160 kbps) sounds clearer than AAC at the same size;
+        // never the 48-70 kbps copies when a better one exists.
+        val best = audio.filter { it.format in opus && kbps(it) >= 96 }.maxByOrNull { kbps(it) }
+            ?: audio.filter { it.format == MediaFormat.M4A && kbps(it) >= 96 }.maxByOrNull { kbps(it) }
+            ?: audio.maxByOrNull { kbps(it) }
             ?: error("No playable audio stream")
         val mime = when (best.format) {
             MediaFormat.M4A -> "audio/mp4"
