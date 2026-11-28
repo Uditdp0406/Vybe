@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { createOnline } from './online.js';
 import { createRecommender, songKey, artistKey, firstArtist } from './recommend.js';
 import { createLyrics } from './lyrics.js';
+const APP_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -276,7 +277,7 @@ app.get('/api/state', (req, res) => {
   const configuredCountry = config.country; // India by default; the app uses it until you pick another
   res.json({
     playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks, country: configuredCountry,
-    profile: state.profile, blends: state.blends.map(blendSummary),
+    profile: state.profile, blends: state.blends.map(blendSummary), version: APP_VERSION,
   });
 });
 

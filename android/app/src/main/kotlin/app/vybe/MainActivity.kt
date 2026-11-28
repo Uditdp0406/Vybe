@@ -150,6 +150,15 @@ class MainActivity : Activity() {
             )
         }
 
+        /** Phone and app details for the usage check-in (only sent if the user leaves sharing on). */
+        @JavascriptInterface
+        fun deviceInfo(): String = JSONObject()
+            .put("brand", android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() })
+            .put("model", android.os.Build.MODEL)
+            .put("os", "Android " + android.os.Build.VERSION.RELEASE)
+            .put("version", runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "")
+            .toString()
+
         /** Share a Blend or Listen together code through WhatsApp, Messages, etc. */
         @JavascriptInterface
         fun share(text: String) {

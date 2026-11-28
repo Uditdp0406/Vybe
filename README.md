@@ -152,3 +152,9 @@ The APK is signed with this computer's Android debug key, so updates must be bui
 ## Where your data lives
 
 Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan. `data/mixes.json`, `streams.json`, `resolved.json` and `lyrics.json` are only caches (YouTube Mixes, audio links, which YouTube upload is which catalog song, and lyrics); deleting them is safe.
+
+## Usage info (what's shared)
+
+On first launch Vybe asks what to call you and explains what it shares. If you leave sharing on, the app sends Vybe's developer one small check-in a day (and when you change your name) with: your name if you gave one, a random ID made for this install, the app version, your phone's brand, model and Android version (or your computer's OS), and the country you picked in Vybe. That's how the developer counts how many people use the app. It never sends what you play, search, like or save.
+
+You can change your name or turn sharing off at any time in **Settings**. Turning it off also deletes what was shared. The counter lives in [`stats-server/`](stats-server/) if you want to see exactly what it stores.

@@ -979,7 +979,7 @@ const views = {
         quick.push(`<div class="quick-item" data-href="#/album/${encodeURIComponent(a.id)}">${artHtml(a.cover, '', 'album')}<span class="t">${esc(a.name)}</span><button class="big-play" data-play="album|${esc(a.id)}" data-ctx="album|${esc(a.id)}">${ico('play')}</button></div>`);
       }
       let h = `<div class="home-head"><h1 class="greeting">${greet}</h1>${countrySelect()}</div>
-        <div class="mobile-nav"><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a></div>
+        <div class="mobile-nav"><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a><a class="chip" href="#/settings">Settings</a></div>
         <div class="quick">${quick.join('')}</div>
         <div id="vibeHome"></div>`;
       after(() => window.renderVibeHome?.());
@@ -1432,7 +1432,7 @@ async function loadState() {
   if (!store.get('country', null) && COUNTRIES[s.country]) country = s.country;
   register(s.tracks);
   D.playlists = s.playlists; D.likesOrder = s.likes; D.likes = new Set(s.likes); D.plays = s.plays; D.history = s.history;
-  D.profile = s.profile || { name: '' }; D.blends = s.blends || [];
+  D.profile = s.profile || { name: '' }; D.blends = s.blends || []; D.version = s.version || '';
 }
 function renderScanStatus() {
   $('#scanStatus').textContent = D.scanning ? `Scanning files… ${D.progress.done}/${D.progress.total}` : '';

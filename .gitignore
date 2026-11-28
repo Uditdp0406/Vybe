@@ -14,3 +14,6 @@ bin/
 # Built Android app
 dist/
 android/.kotlin/
+
+# Cloudflare local state for the stats counter
+.wrangler/
