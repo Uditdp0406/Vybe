@@ -61,15 +61,21 @@ class MainActivity : Activity() {
                 }
             }
         }
-        setContentView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        // Android 15 draws apps edge to edge: keep Vybe clear of the status bar, the gesture
-        // bar and the keyboard.
+        // Android 15 draws every app edge to edge, under the status bar and the gesture bar.
+        // Keep Vybe between them (and above the keyboard): the WebView sits in a plain frame
+        // that is padded by the bars' size. (Padding on the WebView itself does nothing: it
+        // draws its page over its own padding.) The frame's dark colour fills in behind the bars.
+        val frame = android.widget.FrameLayout(this).apply { setBackgroundColor(BG) }
+        frame.addView(web, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(frame, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         if (Build.VERSION.SDK_INT >= 30) {
-            web.setOnApplyWindowInsetsListener { v, insets ->
+            frame.setOnApplyWindowInsetsListener { v, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 WindowInsets.CONSUMED
             }
+        } else {
+            frame.fitsSystemWindows = true
         }
         web.loadDataWithBaseURL(null, splash("Starting Vybe…"), "text/html", "utf-8", null)
         waitForServer()
