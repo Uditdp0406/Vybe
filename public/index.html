@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0a1a" />
   <title>Vybe</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff4f9a'/%3E%3Cstop offset='1' stop-color='%23ffa244'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='10' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Crect x='7' y='13' width='3.4' height='9' rx='1.7'/%3E%3Crect x='12.2' y='8' width='3.4' height='16' rx='1.7'/%3E%3Crect x='17.4' y='11' width='3.4' height='12' rx='1.7'/%3E%3Crect x='22.6' y='15' width='3.4' height='6' rx='1.7'/%3E%3C/g%3E%3C/svg%3E" />
@@ -34,9 +34,10 @@
 
     <main class="main panel" id="main">
       <header class="topbar" id="topbar">
-        <div class="search-box" id="searchBox" hidden>
+        <div class="search-box" id="searchBox">
           <svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 0 1 5.96 12.05l4.25 4.24-1.42 1.42-4.24-4.25A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg>
-          <input id="searchInput" type="search" placeholder="What do you want to listen to?" enterkeyhint="search" autocomplete="off" />
+          <input id="searchInput" type="search" placeholder="Search songs, artists, albums" enterkeyhint="search" autocomplete="off" aria-label="Search" />
+          <button class="icon-btn search-clear" id="searchClear" title="Clear" aria-label="Clear search" hidden><svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z"/></svg></button>
         </div>
         <div class="top-right">
           <span class="scan-status" id="scanStatus"></span>

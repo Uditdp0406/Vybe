@@ -13,3 +13,4 @@ bin/
 
 # Built Android app
 dist/
+android/.kotlin/

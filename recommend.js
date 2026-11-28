@@ -377,7 +377,9 @@ export function createRecommender({ online, state, save, log = console }) {
   async function radio({ seed, country, exclude = [] }) {
     const t = cat(seed);
     if (!t) throw Object.assign(new Error('Unknown song'), { status: 404 });
-    const seeds = byDifferentArtists(uniq([seed, ...sessionSeeds(4).filter((x) => x !== seed)]), 3);
+    // Only the song itself: radio and autoplay follow the song you're on now (an English
+    // song after a run of Hindi ones leads to English songs), not your last hour.
+    const seeds = [seed];
     return vibeList({ seeds, country, size: 25, exclude, cap: 2 });
   }
   const referenced = () => [...state.listens.slice(0, 1500).map((l) => l.id), ...state.dislikes];

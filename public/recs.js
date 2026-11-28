@@ -165,6 +165,19 @@ function extendQueue() {
 }
 const shouldExtend = () => autoplayOn && P.repeat === 'off' && P.current && !upcomingId() && !window.vybeFollowing?.();
 audio.addEventListener('playing', () => { if (shouldExtend()) extendQueue(); });
+
+// You picked a song yourself (Play next / Add to queue) while automatic songs were playing
+// (autoplay, a radio, a recommended list): follow it. The automatic songs still to come are
+// swapped for songs like this one. An album or playlist you chose keeps going as it was.
+const AUTO_CTX = new Set(['autoplay', 'radio', 'vibe']);
+window.addEventListener('vybe:load', (e) => {
+  const id = e.detail.id;
+  if (!autoplayOn || !P.fromManual || !AUTO_CTX.has(P.ctx?.type) || window.vybeFollowing?.() || !isOnline(id)) return;
+  if (P.manual.length) return; // more of your own picks are queued: decide after the last one
+  P.order = P.order.slice(0, P.pos + 1); // drop the automatic songs still to come
+  renderQueue();
+  extendQueue();
+});
 // Called by next() when nothing is left to play.
 window.vybeAutoplay = () => {
   if (!autoplayOn || window.vybeFollowing?.() || !radioSeed()) return false;

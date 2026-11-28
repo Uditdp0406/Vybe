@@ -720,6 +720,9 @@ function rowCtx(row) {
 function playRow(row) {
   const { L, i, id } = rowCtx(row);
   if (P.current === id) return togglePlay();
+  // A song picked from search results: play it, then songs like it (autoplay fills the
+  // queue from it), not whatever else the search happened to find.
+  if (L.ctx?.type === 'search') return playList([id], 0, { type: 'radio', id, name: `${T(id)?.title || 'Song'} Radio`, href: null });
   playList(L.playIds || L.ids, i + (L.offset || 0), L.ctx);
 }
 function selectedIds(row) {
@@ -976,7 +979,7 @@ const views = {
         quick.push(`<div class="quick-item" data-href="#/album/${encodeURIComponent(a.id)}">${artHtml(a.cover, '', 'album')}<span class="t">${esc(a.name)}</span><button class="big-play" data-play="album|${esc(a.id)}" data-ctx="album|${esc(a.id)}">${ico('play')}</button></div>`);
       }
       let h = `<div class="home-head"><h1 class="greeting">${greet}</h1>${countrySelect()}</div>
-        <div class="mobile-nav"><a class="chip" href="#/search">Search</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a></div>
+        <div class="mobile-nav"><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a></div>
         <div class="quick">${quick.join('')}</div>
         <div id="vibeHome"></div>`;
       after(() => window.renderVibeHome?.());
@@ -1017,7 +1020,7 @@ const views = {
   search: {
     load: async () => {
       const q = (route.q || '').trim();
-      after(() => { const i = $('#searchInput'); if (document.activeElement !== i) { i.value = q; if (!q) i.focus(); } });
+      after(() => { const i = $('#searchInput'); if (document.activeElement !== i) { i.value = q; if (!q) i.focus(); } $('#searchClear').hidden = !i.value; });
       if (!q) return { q };
       try { const r = await cachedApi(`/api/search?q=${encodeURIComponent(q)}`); register(r.songs); return { q, ...r }; }
       catch (e) { return { q, error: e, songs: [], albums: [], artists: [] }; }
@@ -1287,7 +1290,8 @@ async function render(navigated = false) {
   const token = ++renderToken;
   const key = location.hash;
   const scroll = $('#main').scrollTop;
-  $('#searchBox').hidden = route.name !== 'search';
+  // The search bar stays at the top of every page; it shows your query only on results.
+  if (route.name !== 'search' && document.activeElement !== $('#searchInput')) { $('#searchInput').value = ''; $('#searchClear').hidden = true; }
   $$('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === route.name));
   $$('.lib-item').forEach((el) => el.classList.toggle('active', el.dataset.href === key));
   const v = views[route.name] || notFound;
@@ -1374,11 +1378,20 @@ libList.addEventListener('drop', (e) => {
 // topbar behaviour
 function onScroll() { $('#topbar').classList.toggle('solid', $('#main').scrollTop > 180); }
 $('#main').addEventListener('scroll', onScroll, { passive: true });
+// The search bar is on every page: typing from anywhere opens results (Back returns to
+// where you were); typing more updates them in place.
 let searchTimer;
 $('#searchInput').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => { history.replaceState(null, '', '#/search/' + encodeURIComponent(e.target.value)); parseRoute(); render(); }, 350);
+  $('#searchClear').hidden = !e.target.value;
+  searchTimer = setTimeout(() => {
+    const url = '#/search/' + encodeURIComponent(e.target.value);
+    if (route.name !== 'search') { location.hash = url; return; }
+    history.replaceState(null, '', url); parseRoute(); render();
+  }, 350);
 });
+$('#searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(searchTimer); e.target.blur(); const url = '#/search/' + encodeURIComponent(e.target.value); if (location.hash !== url) location.hash = url; } });
+$('#searchClear').onclick = () => { const i = $('#searchInput'); i.value = ''; $('#searchClear').hidden = true; i.focus(); if (route.name === 'search') { history.replaceState(null, '', '#/search/'); parseRoute(); render(); } };
 
 // ---------------------------------------------------------------- keyboard
 document.addEventListener('keydown', (e) => {

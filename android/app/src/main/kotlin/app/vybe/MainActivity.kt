@@ -45,6 +45,9 @@ class MainActivity : Activity() {
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false // songs a friend starts in Listen together
             settings.allowFileAccess = false
+            // Follow the phone's font size setting only a little (up to +10%): WebView would
+            // otherwise blow text up by 30%+ while the layout stays the same, so it stops fitting.
+            settings.textZoom = (resources.configuration.fontScale * 100).toInt().coerceIn(100, 110)
             // Keep the page (and the music) running at full priority when the screen is off.
             setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             addJavascriptInterface(Bridge(), "VybeAndroid")

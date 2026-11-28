@@ -42,7 +42,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 ## Features
 
 - Home with top songs and popular albums for your country, recently played, your top tracks and playlists
-- Search across songs, artists and albums (plus raw YouTube results), with browse categories
+- Search across songs, artists and albums (plus raw YouTube results) from the full-width bar at the top of every page, with browse categories
 - Artist pages (popular songs, albums, singles and EPs) and album pages
 - Liked Songs, plus local Songs, Albums and Artists views
 - Playlists: create, rename, describe, delete, drag songs onto them in the sidebar, drag to reorder
@@ -50,7 +50,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - Remembers your queue, position, volume, shuffle and repeat between sessions
 - OS media keys and lock-screen controls (Media Session API)
 - Multi-select rows (Shift/Ctrl/Cmd-click, Ctrl/Cmd+A), right-click menus
-- Works on a phone-sized screen
+- Fits any screen: small and large phones (also sideways and with big system fonts), tablets and wide monitors
 - Lyrics that follow the song, in English letters or the song's own script
 - Recommendations from your listening, steerable by mood; autoplay and song radio
 - Blend: a shared playlist mixed from your taste and a friend's
@@ -100,7 +100,7 @@ For your own vibe, new songs come from YouTube Mixes (songs people play together
 
 Your **Blend** taste code uses the same learning, so skipped and "Not interested" songs stay out of it.
 
-**Autoplay:** when your queue runs out, Vybe keeps playing similar songs. Turn it off with the switch in the Queue panel. You can also start a **radio** from any song's ••• menu.
+**Autoplay:** when your queue runs out, Vybe keeps playing similar songs. It follows the song playing now: start an English song in the middle of a Hindi session and what comes next switches to English too. Turn it off with the switch in the Queue panel. You can also start a **radio** from any song's ••• menu.
 
 ## Blend with a friend
 
