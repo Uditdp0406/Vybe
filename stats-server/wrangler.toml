@@ -5,5 +5,5 @@ compatibility_date = "2025-06-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "vybe-stats"
-# Filled in after `npx wrangler d1 create vybe-stats` (see README.md)
-database_id = "00000000-0000-0000-0000-000000000000"
+# Created with `npx wrangler d1 create vybe-stats`
+database_id = "485c8032-9010-425b-b527-4dc13b164284"

@@ -8,7 +8,7 @@
 // Loaded after app.js and social.js.
 
 // Where the counter lives (stats-server/, a Cloudflare Worker). Empty = check-ins are off.
-const STATS_URL = '';
+const STATS_URL = 'https://vybe-stats.udp6002.workers.dev';
 
 const stats = {
   on: () => store.get('stats.on', true),
