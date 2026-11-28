@@ -4,6 +4,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { SEPARATORS } from './recommend.js';
 
 const LRCLIB = process.env.LRCLIB_BASE || 'https://lrclib.net';
 const UA = 'Vybe (personal music player)';
@@ -11,7 +12,7 @@ const UA = 'Vybe (personal music player)';
 // "Kesariya (From \"Brahmastra\")" -> "Kesariya"; drops "[Remastered]", "- From ...", "feat. ..."
 const cleanTitle = (s) => String(s || '').replace(/\s*[([][^)\]]*[)\]]/g, '').replace(/\s+-\s+(from|remaster|live).*$/i, '').replace(/\s+(feat|ft)\.?\s.*$/i, '').trim();
 const artistsOf = (s) => String(s || '').split(/,|&| x | and | feat\.? /i).map((a) => a.trim()).filter(Boolean);
-const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(SEPARATORS, ' ').trim();
 
 // "[01:23.45] line" -> [[83450, "line"], ...]; a line can carry several time tags.
 export function parseLrc(lrc) {
@@ -55,7 +56,10 @@ export function createLyrics({ dataDir, log = console }) {
 
   // Hindi, Punjabi, Tamil… songs often exist in LRCLIB twice: in their own script and in
   // English letters. Find the other one, so the player can switch between them.
-  const isLatin = (text) => { const letters = String(text || '').match(/\p{L}/gu) || []; return letters.length > 0 && letters.filter((c) => /[a-zÀ-ɏ]/i.test(c)).length / letters.length > 0.8; };
+  const isLatin = (text) => {
+    const letters = [...String(text || '').replace(SEPARATORS, '').replace(/[0-9]/g, '')];
+    return letters.length > 0 && letters.filter((c) => /[a-zÀ-ɏ]/i.test(c)).length / letters.length > 0.8;
+  };
   async function otherScript(t, main) {
     const mainLatin = isLatin(main.syncedLyrics || main.plainLyrics);
     const title = cleanTitle(t.title), artists = artistsOf(t.artist);

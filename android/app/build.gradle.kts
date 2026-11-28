@@ -1,5 +1,7 @@
 // Vybe for Android: Vybe's own Node server (via nodejs-mobile) + NewPipe's extractor in place
 // of yt-dlp + the same web UI in a full-screen WebView, with a media notification.
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -24,9 +26,10 @@ android {
         applicationId = "app.vybe.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        versionCode = 2
+        versionName = "1.0.1"
+        // Phones are ARM. For the x86_64 emulator, build with -Pvybe.abis=x86_64
+        ndk { abiFilters += ((findProperty("vybe.abis") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a")) }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_shared", "-DNODE_DIR=${nodeMobile.absolutePath.replace('\\', '/')}") } }
     }
     externalNativeBuild {
@@ -65,6 +68,25 @@ dependencies {
 val packNodeProject by tasks.registering(Zip::class) {
     from(repoRoot) {
         include("server.js", "online.js", "recommend.js", "lyrics.js", "package.json", "public/**", "node_modules/**")
+    }
+    // Node for Android can't load Unicode property data, so \p{…} patterns are a syntax error
+    // there. express's path-to-regexp uses them only to check route parameter names (Vybe's are
+    // plain ASCII like :id): give the app's copy equivalent ASCII-plus-any-non-ASCII ranges.
+    filesMatching("node_modules/path-to-regexp/dist/index.js") {
+        filter { line ->
+            line.replace("\\p{ID_Start}", "A-Za-z\\u00aa-\\uffff")
+                .replace("\\p{ID_Continue}", "0-9A-Za-z_\\u00aa-\\uffff")
+        }
+    }
+    // Fail the build if any other \p{…} pattern sneaks into what the app loads.
+    doLast {
+        val zip = archiveFile.get().asFile
+        ZipFile(zip).use { z ->
+            val bad = z.entries().toList().filter { it.name.endsWith(".js") && !it.name.contains("/music-metadata/") && !it.name.contains("/file-type/") && !it.name.contains("/strtok3/") && !it.name.contains("/token-types/") }
+                .filter { e -> z.getInputStream(e).bufferedReader().readText().let { Regex("""\\[pP]\{""").containsMatchIn(it.replace(Regex("""//[^\n]*"""), "")) } }
+                .map { it.name }
+            if (bad.isNotEmpty()) throw GradleException("These files use \\p{…} regex patterns, which Node on Android rejects: $bad")
+        }
     }
     archiveFileName.set("nodejs-project.zip")
     destinationDirectory.set(layout.buildDirectory.dir("generated/node-assets"))

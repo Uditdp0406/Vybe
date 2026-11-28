@@ -19,10 +19,9 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
-import vybe.extractor.Extractor
-import vybe.extractor.ExtractorServer
+import android.content.ComponentName
+import android.content.ServiceConnection
 import java.net.URL
-import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
@@ -57,11 +56,14 @@ class PlayerService : Service() {
             isActive = true
         }
         startInForeground()
-        thread(name = "extractor") {
-            Extractor.init(Locale.getDefault().country.takeIf { it.length == 2 } ?: "IN")
-            ExtractorServer(NodeRunner.EXTRACTOR_PORT).start(30_000, true)
-        }
-        NodeRunner.start(this)
+        // The engine (extractor + Node) runs in its own process. Binding it from this foreground
+        // service gives it the same priority, so music keeps playing with the screen off.
+        bindService(Intent(this, NodeService::class.java), engine, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+    }
+
+    private val engine = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {}
+        override fun onServiceDisconnected(name: ComponentName?) {} // engine process ended; the screen shows why
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -83,6 +85,7 @@ class PlayerService : Service() {
 
     override fun onDestroy() {
         keepAwake(false)
+        runCatching { unbindService(engine) }
         session.release()
         instance = null
         super.onDestroy()

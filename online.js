@@ -506,7 +506,8 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       // the same noise in Hindi script: "(पूरा वीडियो गाना)" = full video song, "एचडी" = HD
       .replace(/[([]?\s*(पूरा|पूर्ण)\s*(वीडियो)?\s*(गाना|सांग)\s*[)\]]?|एचडी|लिरिकल/g, ' ').replace(/।+/g, ' | ');
     t = t.replace(/\s*[([]([^)\]]*)[)\]]/g, (m, inner) => (NOISE.test(inner) ? ' ' : m));
-    t = t.replace(/\p{Extended_Pictographic}/gu, '').replace(/^((lyrical|lyrics|full video|full song|video song|video|audio|lyric video|\d+k(\/\d+k)?|hd)\s*[:\-–]\s*)+/i, '');
+    // emoji (as ranges: the Android app's Node 18 rejects \p{Extended_Pictographic})
+    t = t.replace(/[\u{1F000}-\u{1FAFF}☀-➿⬀-⯿️‍]/gu, '').replace(/^((lyrical|lyrics|full video|full song|video song|video|audio|lyric video|\d+k(\/\d+k)?|hd)\s*[:\-–]\s*)+/i, '');
     const parts = t.split(/\s*[|｜]\s*/).map((s) => s.trim()).filter(Boolean);
     let head = (parts[0] || t).replace(NOISE_TAIL, '').replace(/[\s\-–—:]+$/, '').trim();
     head = head.replace(/^"([^"]+)"\s*/, '$1 ').replace(NOISE_TAIL, '').trim();

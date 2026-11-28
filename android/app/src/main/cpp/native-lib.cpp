@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -10,6 +11,7 @@
 #include "node.h"
 
 static int pipe_stdout[2], pipe_stderr[2];
+static int log_fd = -1; // VYBE_LOG: a copy of the output the app can show on screen
 
 static void *pump(void *arg) {
     int fd = *static_cast<int *>(arg);
@@ -17,6 +19,7 @@ static void *pump(void *arg) {
     char buf[2048];
     ssize_t n;
     while ((n = read(fd, buf, sizeof buf - 1)) > 0) {
+        if (log_fd >= 0) write(log_fd, buf, n);
         if (buf[n - 1] == '\n') n--;
         buf[n] = 0;
         __android_log_write(prio, "VybeNode", buf);
@@ -27,6 +30,7 @@ static void *pump(void *arg) {
 static void redirect_output() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
+    if (const char *path = getenv("VYBE_LOG")) log_fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
     pipe(pipe_stdout); pipe(pipe_stderr);
     dup2(pipe_stdout[1], STDOUT_FILENO);
     dup2(pipe_stderr[1], STDERR_FILENO);

@@ -34,5 +34,12 @@
             android:name=".PlayerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Vybe's engine (Node + NewPipe extractor) in its own process, so if it fails the
+             app stays open and can show what went wrong. -->
+        <service
+            android:name=".NodeService"
+            android:exported="false"
+            android:process=":node" />
     </application>
 </manifest>

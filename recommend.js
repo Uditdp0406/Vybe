@@ -15,8 +15,11 @@
 
 const DAY = 864e5;
 
+// Spaces, punctuation and symbols: everything that isn't a letter or digit, in any script.
+// Written as explicit ranges because the Android app's Node 18 rejects \p{L} / \p{N} patterns.
+export const SEPARATORS = /[\s\x00-\x2f\x3a-\x40\x5b-\x60\x7b-\xbf।॥ -⁯₠-⃏℀-⯿　-〿︐-﹯＀-／：-＠［-｀｛-･\u{1F000}-\u{1FAFF}]+/gu;
 export const normKey = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
-  .replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\s(ft|feat|featuring)\.?\s.*$/, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  .replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\s(ft|feat|featuring)\.?\s.*$/, ' ').replace(SEPARATORS, ' ').trim();
 export const firstArtist = (a) => String(a || '').split(/,|&| x | and | feat\.? /i)[0];
 export const songKey = (t) => normKey(t.title) + '|' + normKey(firstArtist(t.artist));
 // Uploads by record labels or lyric channels don't say who the artist is; learn nothing from them.

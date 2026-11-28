@@ -3,6 +3,7 @@ package app.vybe
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -50,6 +51,7 @@ class MainActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 // Links to other sites (YouTube, LRCLIB…) open in the browser.
                 override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                    if (req.url.scheme == "vybe" && req.url.host == "retry") { restart(); return true }
                     if (req.url.host == "127.0.0.1") return false
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, req.url)) }
                     return true
@@ -80,14 +82,38 @@ class MainActivity : Activity() {
                     responseCode == 200
                 }
             }.getOrDefault(false)
+            // If the engine failed, say so right away (with its error) instead of waiting.
+            val failed = !up && tries > 4 && NodeRunner.crashed(this)
             main.post {
                 when {
-                    up -> web.loadUrl(home)
-                    tries < 120 -> main.postDelayed({ waitForServer(tries + 1) }, 500)
-                    else -> web.loadDataWithBaseURL(null, splash("Vybe couldn't start. Close it from recent apps and open it again."), "text/html", "utf-8", null)
+                    up -> { NodeRunner.markHealthy(this); web.loadUrl(home) }
+                    !failed && tries < 120 -> main.postDelayed({ waitForServer(tries + 1) }, 500)
+                    else -> showError()
                 }
             }
         }
+    }
+
+    /** The engine didn't start: show its last output so the problem can be reported. */
+    private fun showError() {
+        val details = NodeRunner.lastLines(this).ifBlank { "No error output." }
+        val safe = details.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val html = splash(
+            "Vybe couldn't start.<br><br><a href=\"vybe://retry\" style=\"display:inline-block;padding:10px 20px;border-radius:999px;" +
+                "background:linear-gradient(135deg,#ff4f9a,#ffa244);color:#fff;text-decoration:none;font-weight:600\">Try again</a>" +
+                "<pre style=\"text-align:left;white-space:pre-wrap;word-break:break-word;font-size:11px;color:#8079a8;max-width:92vw;margin:24px auto 0\">$safe</pre>"
+        )
+        web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+    }
+
+    /** Try again: restart the whole app (a fresh engine process). */
+    private fun restart() {
+        NodeRunner.markHealthy(this) // allow fresh attempts
+        val am = getSystemService(ActivityManager::class.java)
+        am.runningAppProcesses?.filter { it.processName.endsWith(":node") }?.forEach { android.os.Process.killProcess(it.pid) }
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        stopService(Intent(this, PlayerService::class.java))
+        Runtime.getRuntime().exit(0)
     }
 
     /** Media buttons in the notification → the player in the page. */
