@@ -79,7 +79,8 @@ By default Vybe only listens on `127.0.0.1`, so only your computer can reach it.
 Tap the song in the player (on a phone, anywhere on the player) to open **Now Playing**: big artwork, the controls, the lyrics following the song, and what's up next. The lyrics button (or **Y**) opens it at the lyrics. In the lyrics, the current line lights up and the text scrolls along; tap any line to jump there. On Android, Back closes the page.
 
 - Lyrics come from [LRCLIB](https://lrclib.net), a free, open lyrics database. A dot on the lyrics button means the song has timed lyrics.
-- Hindi, Punjabi and other songs often come in two versions: in English letters and in the song's own script. Switch with the **Aa → अ** button; Vybe remembers your choice.
+- **Which script you see:** Hindi songs show in Hindi (Devanagari), or in English letters if no Hindi version exists. English songs show in English. Songs in every other language (Punjabi, Tamil, Telugu, Bengali, Kannada, Malayalam, Korean, Japanese kana…) show in English letters: a version someone wrote if LRCLIB has one, otherwise Vybe spells them out itself. Hindi film songs that mix Hindi and Punjabi lines read fully in Hindi.
+- The **अ → Aa** button switches a song to its other version; Vybe remembers it for that song. Lyrics in Chinese characters, Japanese kanji, Urdu/Arabic or Thai can't be spelled out reliably, so they stay as they are.
 - Each song plays from a YouTube upload, and some uploads have an intro the album version doesn't, so the words can run early. Nudge them with **−** / **+**; Vybe remembers the fix for that song.
 - Songs without timed lyrics show the plain text if there is any.
 

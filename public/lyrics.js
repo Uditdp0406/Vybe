@@ -30,15 +30,14 @@ function fetchLyrics(id) {
   return lyricsCache.get(id);
 }
 const offsetOf = (id) => LY.offsets[id] || 0;
-// Songs in Hindi, Punjabi… may have lyrics in their own script and in English letters.
-let scriptPref = store.get('lyricsScript', 'latin');
-// Your preferred script, unless only the other version is timed to the music.
-const shown = (d) => {
-  if (!d?.alt) return d;
-  const other = { ...d, ...d.alt };
-  const [want, notWanted] = d.script === scriptPref ? [d, other] : [other, d];
-  return want.synced.length || !notWanted.synced.length ? want : notWanted;
-};
+// The server picks each song's best version (Hindi songs in Hindi, everything else in English
+// letters); the switch button shows the other one for that song. Remembered per song.
+const flipped = new Set(store.get('lyricsFlipped', []));
+const shown = (d) => (d?.alt && flipped.has(LY.id) ? { ...d, ...d.alt, alt: { mark: d.mark } } : d);
+function flipScript(id) {
+  if (flipped.has(id)) flipped.delete(id); else flipped.add(id);
+  store.set('lyricsFlipped', [...flipped].slice(-300));
+}
 function setOffset(id, ms) {
   LY.offsets[id] = Math.max(-30000, Math.min(30000, ms));
   if (!LY.offsets[id]) delete LY.offsets[id];
@@ -114,10 +113,10 @@ function renderNow() {
       <div class="np-right">
         <section class="np-card np-lyrics">
           <div class="np-card-head"><h3>Lyrics</h3>${syncTools}
-            ${d?.alt ? `<button class="lyr-script" data-lyr-script title="Switch between English letters and the song's own script">${d.script === 'latin' ? 'Aa → अ' : 'अ → Aa'}</button>` : ''}</div>
+            ${d?.alt ? `<button class="lyr-script" data-lyr-script title="${d.alt.mark === 'Aa' ? 'Show in English letters' : 'Show in the song\'s own script'}">${esc(d.mark || 'Aa')} → ${esc(d.alt.mark || 'Aa')}</button>` : ''}</div>
           ${Math.abs(drift) >= 5 && !off ? `<p class="lyr-hint">This upload is ${Math.abs(drift)}s ${drift > 0 ? 'longer' : 'shorter'} than the album version, so the words may run ${drift > 0 ? 'early' : 'late'}. Use − / + to line them up.</p>` : ''}
           <div class="lyr-box" id="lyrBox">${lyricsHtml(t, d)}</div>
-          ${d?.found ? `<p class="lyr-credit">Lyrics from <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a></p>` : ''}
+          ${d?.found ? `<p class="lyr-credit">Lyrics from <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>${d.romanized ? ', spelled out in English letters by Vybe' : ''}</p>` : ''}
         </section>
         ${next.length ? `<section class="np-card"><div class="np-card-head"><h3>Up next</h3></div>
           ${next.map((x) => { const n = T(x.id); return `<div class="q-item" ${x.attr}>${artHtml(n.cover)}<div><div class="t">${esc(n.title)}</div><div class="s">${esc(n.artist)}</div></div></div>`; }).join('')}
@@ -231,7 +230,7 @@ panel.addEventListener('click', (e) => {
   if (e.target.closest('#npLike')) { toggleLike(LY.id).then(renderNow); return; }
   if (e.target.closest('#npMore')) { const r = e.target.closest('#npMore').getBoundingClientRect(); if (LY.id) trackMenu([LY.id], r.left - 180, r.bottom + 4); return; }
   if (e.target.closest('.np-artist')) { toggleNow(false); return; } // the link navigates
-  if (e.target.closest('[data-lyr-script]')) { scriptPref = scriptPref === 'latin' ? 'native' : 'latin'; store.set('lyricsScript', scriptPref); renderNow(); return; }
+  if (e.target.closest('[data-lyr-script]')) { flipScript(LY.id); renderNow(); return; }
   const sh = e.target.closest('[data-lyr-shift]');
   if (sh) { setOffset(LY.id, offsetOf(LY.id) + Number(sh.dataset.lyrShift)); renderNow(); return; }
   const m = e.target.closest('[data-np-manual]');

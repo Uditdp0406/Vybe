@@ -5,6 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { SEPARATORS } from './recommend.js';
+import { mainScript, canRomanize, romanizeLine, romanizeText, scriptShare, gurmukhiToDevanagari } from './romanize.js';
 
 const LRCLIB = process.env.LRCLIB_BASE || 'https://lrclib.net';
 const UA = 'Vybe (personal music player)';
@@ -29,11 +30,61 @@ export function parseLrc(lrc) {
   return out.sort((a, b) => a[0] - b[0]);
 }
 
+// A character that stands for each script on the switch button ("अ → Aa").
+const MARKS = { latin: 'Aa', devanagari: 'अ', gurmukhi: 'ਅ', bengali: 'অ', gujarati: 'અ', oriya: 'ଅ', tamil: 'அ', telugu: 'అ', kannada: 'ಅ', malayalam: 'അ', hangul: '가', japanese: 'あ', han: '字', arabic: 'ع', cyrillic: 'Я', greek: 'Ω', thai: 'ก' };
+
+// One version of a song's lyrics as the player wants it.
+function version(y, { romanize = false, devanagari = false } = {}) {
+  const script = romanize ? 'latin' : devanagari ? 'devanagari' : mainScript(y.syncedLyrics || y.plainLyrics);
+  let synced = y.syncedLyrics ? parseLrc(y.syncedLyrics) : [];
+  if (devanagari) { synced = synced.map(([ms, text]) => [ms, gurmukhiToDevanagari(text)]); y = { ...y, plainLyrics: y.plainLyrics && gurmukhiToDevanagari(y.plainLyrics) }; }
+  return {
+    script: script === 'latin' ? 'latin' : 'native',
+    mark: MARKS[script] || 'Aa',
+    romanized: romanize || undefined, // spelled out by Vybe, not by a person
+    synced: romanize ? synced.map(([ms, text]) => [ms, romanizeLine(text)]) : synced,
+    plain: y.plainLyrics ? (romanize ? romanizeText(y.plainLyrics) : y.plainLyrics) : null,
+    duration: y.duration || null,
+  };
+}
+
+// Which lyrics to show first, and which to offer on the switch button:
+// - Hindi songs: in Hindi (Devanagari) if we have it, else in English letters.
+// - English songs: in English.
+// - Every other language: in English letters: a version someone wrote if LRCLIB has one,
+//   otherwise spelled out by Vybe. The song's own script stays one tap away.
+// Lyrics that follow the music beat lyrics that don't, whatever the script.
+export function chooseVersions(found) {
+  const withScript = found.map((y) => ({ y, script: mainScript(y.syncedLyrics || y.plainLyrics) }));
+  const timed = (c) => !!c?.y.syncedLyrics;
+  // Hindi: mostly Devanagari, or a film song mixing Hindi lines with Punjabi (Gurmukhi) ones
+  const hindi = withScript.find((c) => c.script === 'devanagari' || scriptShare(c.y.syncedLyrics || c.y.plainLyrics, 'devanagari') >= 0.1);
+  const inHindi = (c) => version(c.y, { devanagari: true });
+  const latin = withScript.find((c) => c.script === 'latin');
+  const other = withScript.find((c) => c.script !== 'latin' && c !== hindi);
+  const spelled = (c) => (canRomanize(c.y.syncedLyrics || c.y.plainLyrics) ? version(c.y, { romanize: true }) : null);
+
+  if (hindi) {
+    if (latin && timed(latin) && !timed(hindi)) return { main: version(latin.y), alt: inHindi(hindi) };
+    return { main: inHindi(hindi), alt: latin ? version(latin.y) : spelled(hindi) };
+  }
+  if (latin) {
+    if (other && timed(other) && !timed(latin)) return { main: spelled(other) || version(latin.y), alt: version(other.y) };
+    // English-letters lyrics sometimes carry a few words in their own script; spell those out too
+    const main = /[^\u0000-ɏḀ-ỿ -⁯\s]/.test(latin.y.syncedLyrics || latin.y.plainLyrics || '') && canRomanize(latin.y.syncedLyrics || latin.y.plainLyrics)
+      ? version(latin.y, { romanize: true }) : version(latin.y);
+    return { main, alt: other ? version(other.y) : null };
+  }
+  const only = other || withScript[0];
+  const roman = spelled(only);
+  return roman ? { main: roman, alt: version(only.y) } : { main: version(only.y), alt: null };
+}
+
 export function createLyrics({ dataDir, log = console }) {
   const FILE = path.join(dataDir, 'lyrics.json');
   const cache = new Map(); // track id -> { at, v }
   const MAX = 400;
-  const VER = 3; // bump when the cached shape or matching rules change
+  const VER = 4; // bump when the cached shape or matching rules change
   let saveTimer = null;
 
   async function load() {
@@ -55,27 +106,31 @@ export function createLyrics({ dataDir, log = console }) {
   }
 
   // Hindi, Punjabi, Tamil… songs often exist in LRCLIB twice: in their own script and in
-  // English letters. Find the other one, so the player can switch between them.
-  const isLatin = (text) => {
-    const letters = [...String(text || '').replace(SEPARATORS, '').replace(/[0-9]/g, '')];
-    return letters.length > 0 && letters.filter((c) => /[a-zÀ-ɏ]/i.test(c)).length / letters.length > 0.8;
-  };
+  // English letters. Find the other one, so the player can offer both.
+  const textOf = (y) => y.syncedLyrics || y.plainLyrics || '';
   async function otherScript(t, main) {
-    const mainLatin = isLatin(main.syncedLyrics || main.plainLyrics);
+    const have = mainScript(textOf(main));
     const title = cleanTitle(t.title), artists = artistsOf(t.artist);
     const dur = Math.round(main.duration || t.duration || 0);
     const results = (await call('search', { track_name: title, artist_name: artists[0] || '' }).catch(() => null)) || [];
-    return results.find((x) => x.id !== main.id && x.syncedLyrics && isLatin(x.syncedLyrics) !== mainLatin
-      && norm(x.trackName).startsWith(norm(title)) && (!dur || !x.duration || Math.abs(x.duration - dur) <= 4)) || null;
+    const fits = (x) => x.id !== main.id && textOf(x) && !x.instrumental && norm(x.trackName).startsWith(norm(title)) && (!dur || !x.duration || Math.abs(x.duration - dur) <= 4);
+    // Timed lyrics first, and for songs not in English letters, the English-letters version.
+    const other = results.filter((x) => fits(x) && mainScript(textOf(x)) !== have);
+    return other.sort((p, q) => (q.syncedLyrics ? 2 : 0) + (mainScript(textOf(q)) === 'latin') - ((p.syncedLyrics ? 2 : 0) + (mainScript(textOf(p)) === 'latin')))[0] || null;
   }
 
   // Try an exact match (title + artist + album + length), then each credited artist, then a search.
   async function find(t) {
-    const title = cleanTitle(t.title);
+    // YouTube uploads are often titled "Artist - Song" and credited to a label ("Sony Music India")
+    let rawTitle = t.title, artistLine = t.artist;
+    const fromYouTube = t.album === 'YouTube';
+    const parts = String(t.title || '').split(/\s+[-–—|]\s+/);
+    if (fromYouTube && parts.length === 2) { artistLine = `${parts[0]}, ${t.artist}`; rawTitle = parts[1]; }
+    const title = cleanTitle(rawTitle);
     const dur = Math.round(t.duration || 0);
-    const artists = artistsOf(t.artist);
+    const artists = artistsOf(artistLine);
     const album = t.album && t.album !== 'YouTube' ? cleanTitle(t.album) : '';
-    const tries = [t.artist, ...artists].filter((a, i, all) => a && all.indexOf(a) === i).slice(0, 3);
+    const tries = [artistLine, ...artists].filter((a, i, all) => a && all.indexOf(a) === i).slice(0, 3);
     // An entry marked "instrumental" is only believable if the song says so; LRCLIB has
     // some wrongly-marked duplicates of songs with words.
     const reallyInstrumental = /instrumental|karaoke/i.test(`${t.title} ${t.album || ''}`);
@@ -91,12 +146,17 @@ export function createLyrics({ dataDir, log = console }) {
       else if (hit.instrumental) instrumental ||= hit;
     }
     // Search: same title, an artist in common, length within a few seconds; timed lyrics first.
-    const results = (await call('search', { track_name: title, artist_name: artists[0] || '' }).catch(() => null)) || (await call('search', { q: `${title} ${artists[0] || ''}`.trim() }).catch(() => null)) || [];
+    let results = (await call('search', { track_name: title, artist_name: artists[0] || '' }).catch(() => null)) || [];
+    // Nothing under that artist (a label's upload, a different spelling): look by title alone.
+    if (!results.some((x) => x.syncedLyrics)) results = results.concat((await call('search', { track_name: title }).catch(() => null)) || []);
     const wantTitle = norm(title), wantArtists = artists.map(norm);
     const score = (x) => {
       if (norm(x.trackName) !== wantTitle && !norm(x.trackName).startsWith(wantTitle + ' ')) return -1;
+      const artistMatch = wantArtists.some((a) => norm(x.artistName).includes(a) || norm(a).includes(norm(x.artistName)));
+      // A stranger's song with the same name only counts if it's the same length, to the second or so.
+      if (!artistMatch && (!dur || !x.duration || Math.abs(x.duration - dur) > 3)) return -1;
       let s = 0;
-      if (wantArtists.some((a) => norm(x.artistName).includes(a))) s += 2;
+      if (artistMatch) s += 2;
       if (dur && x.duration) { const d = Math.abs(x.duration - dur); s += d <= 3 ? 2 : d <= 10 ? 1 : d <= 30 ? 0 : -2; }
       if (x.syncedLyrics) s += 2;
       else if (x.plainLyrics) s += 0.5;
@@ -115,16 +175,13 @@ export function createLyrics({ dataDir, log = console }) {
     let v;
     try {
       const x = await find(t);
-      const alt = x && !x.instrumental && (x.syncedLyrics || x.plainLyrics) ? await otherScript(t, x).catch(() => null) : null;
-      // "latin" = written in English letters; "native" = the song's own script (Devanagari, Gurmukhi…)
-      const pack = (y) => ({ script: isLatin(y.syncedLyrics || y.plainLyrics) ? 'latin' : 'native', synced: y.syncedLyrics ? parseLrc(y.syncedLyrics) : [], plain: y.plainLyrics || null, duration: y.duration || null });
-      v = x ? {
-        found: true,
-        instrumental: !!x.instrumental,
-        ...pack(x),
-        alt: alt ? pack(alt) : null,
-        source: 'LRCLIB',
-      } : { found: false };
+      if (!x) v = { found: false };
+      else if (x.instrumental || !textOf(x)) v = { found: true, instrumental: true, script: 'latin', mark: 'Aa', synced: [], plain: null, alt: null, source: 'LRCLIB' };
+      else {
+        const other = await otherScript(t, x).catch(() => null);
+        const { main, alt } = chooseVersions([x, other].filter(Boolean));
+        v = { found: true, instrumental: false, ...main, alt, source: 'LRCLIB' };
+      }
     } catch (e) {
       log.warn('  Lyrics lookup failed:', e.message);
       return { found: false, error: 'Lyrics are unavailable right now' }; // don't cache network trouble
