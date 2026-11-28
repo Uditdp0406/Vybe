@@ -45,7 +45,9 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - Search across songs, artists and albums (plus raw YouTube results) from the full-width bar at the top of every page, with browse categories
 - Artist pages (popular songs, albums, singles and EPs) and album pages
 - Liked Songs, plus local Songs, Albums and Artists views
-- Playlists: create, rename, describe, delete, drag songs onto them in the sidebar, drag to reorder
+- **Your library** (the Library chip, or Playlists in the sidebar): Liked Songs and all your playlists in one place
+- Playlists: create (you name it first), rename, describe, delete, drag songs onto them in the sidebar, drag to reorder
+- **Import from Spotify**: paste a public Spotify playlist (or album) link in Your library and it becomes a Vybe playlist, up to 100 songs. Each song plays like any other: Vybe finds it on YouTube when you press play
 - Queue panel, *Play next* and *Add to queue*, shuffle, repeat all / repeat one
 - Remembers your queue, position, volume, shuffle and repeat between sessions
 - OS media keys and lock-screen controls (Media Session API)
@@ -137,7 +139,7 @@ To try both features on one computer, run a second copy with its own data: `PORT
 - **yt-dlp is replaced by [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** (the library behind the NewPipe app), which finds the audio for each song. `online.js` uses it whenever `VYBE_EXTRACTOR` is set.
 - **The same UI** runs full screen, with play/pause/next/previous in the notification, on the lock screen and on headphones, and keeps playing with the screen off.
 
-To install, copy `dist/Vybe-1.0.apk` to your phone, open it, and allow installing from that app when Android asks. Your likes, playlists and listening history on the phone are separate from the ones on your computer.
+To install, copy the latest `dist/Vybe-*.apk` to your phone, open it, and allow installing from that app when Android asks. Your likes, playlists and listening history on the phone are separate from the ones on your computer.
 
 To build it yourself you need JDK 17, the Android SDK (platform 35, build-tools 35, NDK 27.2.12479018, CMake 3.31.4) and [nodejs-mobile-v18.20.4-android.zip](https://github.com/nodejs-mobile/nodejs-mobile/releases/tag/v18.20.4) unpacked to `%LOCALAPPDATA%\vybe-build\libnode` (or set `VYBE_LIBNODE`). Run `npm install` in the repo first, then:
 

@@ -27,7 +27,7 @@ const ago = (ts) => {
 const strHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return h.toString(36); };
 const shuffleArr = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
-const isOnline = (id) => /^(it|yt):/.test(id || '');
+const isOnline = (id) => /^(it|yt|sp):/.test(id || ''); // Apple catalog, YouTube, imported from Spotify
 const store = {
   get(k, d) { try { const v = localStorage.getItem('vybe.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('vybe.' + k, JSON.stringify(v)); } catch {} },
@@ -80,6 +80,7 @@ const P_ = {
   close: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z',
   clock: 'M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm1 3v4.6l3.4 2-1 1.7L11 12.7V7z',
   folder: 'M3 5h7l2 2h9v12H3z',
+  plus: 'M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z',
   chart: 'M4 20h16v2H4zm1-9h3v7H5zm5.5-5h3v12h-3zM16 9h3v9h-3z',
   yt: 'M21.6 7.2a2.5 2.5 0 0 0-1.8-1.8C18.2 5 12 5 12 5s-6.2 0-7.8.4A2.5 2.5 0 0 0 2.4 7.2 26 26 0 0 0 2 12a26 26 0 0 0 .4 4.8 2.5 2.5 0 0 0 1.8 1.8C5.8 19 12 19 12 19s6.2 0 7.8-.4a2.5 2.5 0 0 0 1.8-1.8A26 26 0 0 0 22 12a26 26 0 0 0-.4-4.8zM10 15V9l5.2 3z',
   wifiOff: 'M2.3 3.7 3.7 2.3l18 18-1.4 1.4-6.1-6.1a3 3 0 0 0-4.4 2.4L8 16.2a5 5 0 0 1 4.1-2.2zM12 18.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM1 8.6A16 16 0 0 1 5.3 6l1.5 1.5A14 14 0 0 0 2.4 10zm22 0L21.6 10a14 14 0 0 0-9.8-4h-1.3L8.7 4.2A16 16 0 0 1 23 8.6z',
@@ -150,6 +151,7 @@ function artHtml(url, cls = '', fallback = 'note', extraBg = '') {
     : `<div class="art ${cls}">${ico(fallback)}</div>`;
 }
 function playlistArt(pl, cls = '') {
+  if (pl.cover) return artHtml(pl.cover, cls); // e.g. an imported Spotify playlist's own cover
   const covers = [];
   for (const id of pl.tracks) {
     const c = coverOf(id);
@@ -594,8 +596,73 @@ function editPlaylistModal(pl) {
   };
   $('[data-close]', m).onclick = () => { m.hidden = true; };
 }
+// Name a new playlist before creating it. `ids`: songs to put in it straight away.
+function newPlaylistModal(ids = [], { go = true, suggest = '' } = {}) {
+  const m = $('#modal');
+  m.innerHTML = `<form class="modal"><h3>New playlist</h3>
+    <input name="name" maxlength="120" placeholder="Give it a name" value="${esc(suggest)}" required>
+    <textarea name="description" rows="2" maxlength="500" placeholder="Add an optional description"></textarea>
+    <div class="row"><button type="button" class="pill-btn ghost" data-close>Cancel</button><button class="pill-btn">Create</button></div></form>`;
+  m.hidden = false;
+  const f = $('form', m);
+  f.name.focus(); f.name.select();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = f.name.value.trim();
+    if (!name) return f.name.focus();
+    m.hidden = true;
+    const pl = await createPlaylist(name, ids, go);
+    if (f.description.value.trim()) { pl.description = f.description.value.trim(); savePlaylist(pl); }
+    if (ids.length) toast(`Added to ${pl.name}`);
+    if (route.name === 'playlists' || route.name === 'library') render();
+  };
+  $('[data-close]', m).onclick = () => { m.hidden = true; };
+}
+window.newPlaylistModal = newPlaylistModal;
+
+// Bring in a Spotify playlist (or album) from its link.
+function importSpotifyModal() {
+  const m = $('#modal');
+  m.innerHTML = `<form class="modal"><h3>Import from Spotify</h3>
+    <p class="hint">In Spotify, open the playlist, tap <b>•••</b> → <b>Share</b> → <b>Copy link</b>, and paste it here. The playlist must be public. Up to 100 songs come across.</p>
+    <input name="url" inputmode="url" autocomplete="off" placeholder="https://open.spotify.com/playlist/…" required>
+    <input name="name" maxlength="120" placeholder="Name in Vybe (leave empty to keep Spotify's)">
+    <div class="row"><button type="button" class="pill-btn ghost" data-close>Cancel</button><button class="pill-btn" data-go>Import</button></div></form>`;
+  m.hidden = false;
+  const f = $('form', m);
+  f.url.focus();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const go = $('[data-go]', m);
+    go.disabled = true; go.textContent = 'Importing…';
+    try {
+      const r = await api('/api/import/spotify', { method: 'POST', body: { url: f.url.value.trim(), name: f.name.value.trim() } });
+      register(r.tracks);
+      D.playlists.push(r.playlist);
+      m.hidden = true;
+      renderSidebar();
+      location.hash = `#/playlist/${r.playlist.id}`;
+      toast(`Imported ${plural(r.playlist.tracks.length, 'song')}${r.maybeMore ? ' (Spotify shares the first 100)' : ''}`, 4000);
+      // each song's artwork arrives a little later
+      for (const wait of [8000, 25000, 60000]) setTimeout(refreshTracks, wait, r.playlist.tracks);
+    } catch (err) {
+      toast(err.message, 5000);
+      go.disabled = false; go.textContent = 'Import';
+    }
+  };
+  $('[data-close]', m).onclick = () => { m.hidden = true; };
+}
+window.importSpotifyModal = importSpotifyModal;
+async function refreshTracks(ids) {
+  const s = await api('/api/state').catch(() => null);
+  if (!s) return;
+  register(s.tracks.filter((t) => ids.includes(t.id)));
+  if (['playlist', 'playlists', 'library', 'home'].includes(route.name)) render();
+  renderSidebar();
+}
+
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') e.target.hidden = true; });
-$('#newPlaylistBtn').onclick = () => createPlaylist();
+$('#newPlaylistBtn').onclick = () => newPlaylistModal();
 
 // ---------------------------------------------------------------- context menu
 const menu = $('#menu');
@@ -620,7 +687,7 @@ $('#main').addEventListener('scroll', closeMenu, { passive: true });
 
 function playlistSubmenu(ids) {
   return () => [
-    { text: '+ New playlist', fn: () => createPlaylist(ids.length === 1 ? T(ids[0]).title : null, ids, false).then((pl) => toast(`Added to ${pl.name}`)) },
+    { text: '+ New playlist', fn: () => newPlaylistModal(ids, { go: false }) },
     ...(D.playlists.length ? ['-'] : []),
     ...D.playlists.map((pl) => ({ text: pl.name, fn: () => addToPlaylist(pl, ids) })),
   ];
@@ -1000,7 +1067,7 @@ const views = {
         quick.push(`<div class="quick-item" data-href="#/album/${encodeURIComponent(a.id)}">${artHtml(a.cover, '', 'album')}<span class="t">${esc(a.name)}</span><button class="big-play" data-play="album|${esc(a.id)}" data-ctx="album|${esc(a.id)}">${ico('play')}</button></div>`);
       }
       let h = `<div class="home-head"><h1 class="greeting">${greet}</h1>${countrySelect()}</div>
-        <div class="mobile-nav"><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/playlists">Playlists</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a><a class="chip" href="#/settings">Settings</a></div>
+        <div class="mobile-nav"><a class="chip" href="#/library">Library</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a><a class="chip" href="#/settings">Settings</a></div>
         <div class="quick">${quick.join('')}</div>
         <div id="vibeHome"></div>`;
       after(() => window.renderVibeHome?.());
@@ -1153,12 +1220,20 @@ const views = {
     return `<h1 class="page-title">Artists in your files</h1>${artists.length ? `<div class="grid">${artists.map(artistCard).join('')}</div>` : emptyLibrary()}`;
   },
 
+  // Your library: Liked Songs and every playlist, with ways to make or import more.
   playlists() {
-    return `<h1 class="page-title">Playlists</h1><div class="grid">
+    after(() => {
+      $('#libNew').onclick = () => newPlaylistModal();
+      $('#libImport').onclick = () => importSpotifyModal();
+    });
+    return `<div class="lib-top"><h1 class="page-title">Your library</h1>
+        <div class="lib-actions"><button class="pill-btn" id="libNew">${ico('plus')} New playlist</button><button class="pill-btn ghost" id="libImport">Import from Spotify</button></div></div>
+      <div class="grid">
       ${card({ title: 'Liked Songs', sub: plural(D.likes.size, 'song'), art: likedArt(), href: '#/liked', play: 'liked|liked' })}
-      ${D.playlists.map(playlistCard).join('')}</div>
-      <p><button class="pill-btn" onclick="createPlaylist()">Create playlist</button></p>`;
+      ${D.playlists.slice().reverse().map(playlistCard).join('')}</div>
+      ${D.playlists.length ? '' : '<p class="hint">No playlists yet. Make one, or bring one over from Spotify.</p>'}`;
   },
+  library() { return views.playlists(); },
 
   genre() {
     const g = D.genres.get(route.id);

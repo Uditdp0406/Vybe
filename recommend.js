@@ -395,7 +395,7 @@ export function createRecommender({ online, state, save, log = console }) {
       if (cat(h.id)) m.set(h.id, (m.get(h.id) || 0) + 0.5 * (1 - days / 30));
     }
     for (const id of state.dislikes) m.delete(id);
-    return [...m].filter(([id, w]) => w > 0.3 && cat(id) && /^(it|yt):/.test(id))
+    return [...m].filter(([id, w]) => w > 0.3 && cat(id) && /^(it|yt|sp):/.test(id))
       .sort((a, b) => b[1] - a[1]).slice(0, max)
       .map(([id, w]) => ({ ...cat(id), w: Math.round(w * 10) / 10 }));
   }

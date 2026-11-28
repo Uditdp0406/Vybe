@@ -344,6 +344,24 @@ app.post('/api/playlists', (req, res) => {
   res.json(pl);
 });
 
+// Import a Spotify playlist (or album) from its link, as a new Vybe playlist.
+app.post('/api/import/spotify', wrap(async (req) => {
+  const sp = await online.spotifyPlaylist(req.body?.url);
+  const name = String(req.body?.name || '').trim() || sp.name;
+  const pl = {
+    id: crypto.randomUUID(),
+    name: name.slice(0, 120),
+    description: (sp.description || `Imported from Spotify`).slice(0, 500),
+    tracks: [...new Set(sp.tracks.map((t) => t.id))],
+    cover: sp.cover || null,
+    source: 'spotify',
+    createdAt: Date.now(),
+  };
+  state.playlists.push(pl);
+  saveState();
+  return { playlist: pl, tracks: sp.tracks, maybeMore: sp.maybeMore };
+}));
+
 app.put('/api/playlists/:id', (req, res) => {
   const pl = state.playlists.find((p) => p.id === req.params.id);
   if (!pl) return res.sendStatus(404);
@@ -475,7 +493,7 @@ app.post('/api/blends', wrap(async (req) => {
   const d = unpack(TASTE, req.body?.code, 'taste');
   if (d.v !== 1 || !Array.isArray(d.t) || typeof d.p !== 'string') throw bad("This taste code is from a different version of Vybe.");
   if (d.p === state.profile.id) throw bad("That's your own taste code. Paste the one your friend sent you.");
-  const rows = d.t.slice(0, 100).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && /^(it|yt):[\w-]{1,40}$/.test(r[0]) && typeof r[1] === 'string');
+  const rows = d.t.slice(0, 100).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && /^(it|yt|sp):[\w-]{1,40}$/.test(r[0]) && typeof r[1] === 'string');
   if (!rows.length) throw bad('Your friend needs to like or play a few songs first, then send a new code.');
   // Fill in artwork and album names from the catalog; keep what the code says if a song isn't found here.
   let full = new Map();

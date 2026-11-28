@@ -88,7 +88,9 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     }, 1000);
   }
   let saveTimer = null;
-  function saveCatalog(referencedIds) {
+  let lastRefs = () => []; // which songs are still used (playlists, likes, history), from the server
+  function saveCatalog(referencedIds = lastRefs) {
+    lastRefs = referencedIds;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       const keep = [];
@@ -99,7 +101,8 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     }, 500);
   }
   const remember = (t) => { if (t?.id) { const old = catalog.get(t.id); catalog.set(t.id, old ? { ...old, ...t, ytId: t.ytId || old.ytId } : t); } return t; };
-  const isOnlineId = (id) => /^(it|yt):/.test(id);
+  // it: Apple catalog songs, yt: YouTube uploads, sp: songs imported from a Spotify playlist
+  const isOnlineId = (id) => /^(it|yt|sp):/.test(id);
 
   // ---------------------------------------------------------------- iTunes mapping
   function mapSong(r) {
@@ -289,7 +292,97 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
         : await ytJson([`https://www.youtube.com/watch?v=${id.slice(3)}`, '--skip-download', '--no-playlist']);
       return remember(mapVideo(info));
     }
+    if (id.startsWith('sp:')) return remember(await spotifyTrack(id.slice(3)));
     throw Object.assign(new Error('Unknown track'), { status: 404 });
+  }
+
+  // ---------------------------------------------------------------- Spotify playlists
+  // Spotify's public embed pages (the ones sites use to show a playlist) list a playlist's
+  // songs without any account or key: up to 100 songs each. The songs come into Vybe as
+  // "sp:" tracks with their title, artists and length, and play like any other song: Vybe
+  // finds them on YouTube when you press play.
+  const SP_ID = /^[A-Za-z0-9]{22}$/;
+  function spotifyRef(link) {
+    const s = String(link || '').trim();
+    let m = /^spotify:(playlist|album|track):([A-Za-z0-9]{22})$/.exec(s);
+    if (m) return { kind: m[1], id: m[2] };
+    let u;
+    try { u = new URL(s); } catch { return null; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    if (u.hostname === 'spotify.link' || u.hostname.endsWith('.app.link')) return { short: u.href };
+    if (u.hostname !== 'open.spotify.com' && u.hostname !== 'play.spotify.com') return null;
+    m = /\/(playlist|album|track)\/([A-Za-z0-9]{22})/.exec(u.pathname);
+    return m ? { kind: m[1], id: m[2] } : null;
+  }
+  async function spotifyEmbed(kind, id) {
+    if (!SP_ID.test(id) || !['playlist', 'album', 'track'].includes(kind)) throw new Error('Not a Spotify link');
+    const res = await fetch(`https://open.spotify.com/embed/${kind}/${id}`, { headers: { 'User-Agent': UA, 'Accept-Language': 'en' }, signal: AbortSignal.timeout(15000) });
+    if (res.status === 404) throw Object.assign(new Error("Spotify says that playlist doesn't exist, or it's private"), { status: 404 });
+    if (!res.ok) throw new Error('Spotify HTTP ' + res.status);
+    const html = await res.text();
+    const m = /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
+    const entity = m && JSON.parse(m[1])?.props?.pageProps?.state?.data?.entity;
+    if (!entity) {
+      // a missing or private playlist gives an empty page; a page with no data at all means Spotify changed it
+      if (m || /Page not found|not available/i.test(html)) throw Object.assign(new Error("Couldn't open that playlist. Check the link, and that the playlist is public."), { status: 404 });
+      throw new Error("Couldn't read that Spotify page; Spotify may have changed it");
+    }
+    return entity;
+  }
+  const bestImage = (list) => (Array.isArray(list) ? [...list].sort((a, b) => (b.maxWidth || b.width || 0) - (a.maxWidth || a.width || 0))[0]?.url : null) || null;
+  async function spotifyTrack(id) {
+    const e = await spotifyEmbed('track', id);
+    return {
+      id: 'sp:' + id, online: true, title: e.name || e.title,
+      artist: (e.artists || []).map((a) => a.name).join(', ') || e.subtitle || '',
+      album: '', duration: e.duration ? e.duration / 1000 : 0, explicit: !!e.isExplicit,
+      cover: bestImage(e.visualIdentity?.image || e.coverArt?.sources),
+    };
+  }
+  async function spotifyPlaylist(link) {
+    let ref = spotifyRef(link);
+    if (ref?.short) { // spotify.link/… short links: follow them to the real address
+      const r = await fetch(ref.short, { redirect: 'follow', headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) }).catch(() => null);
+      ref = r ? spotifyRef(r.url) : null;
+    }
+    if (!ref) throw Object.assign(new Error('Paste a Spotify playlist link, like https://open.spotify.com/playlist/…'), { status: 400 });
+    if (ref.kind === 'track') throw Object.assign(new Error("That's a link to one song. Paste a playlist (or album) link."), { status: 400 });
+    const e = await spotifyEmbed(ref.kind, ref.id);
+    const cover = bestImage(e.coverArt?.sources || e.visualIdentity?.image);
+    const tracks = [];
+    for (const x of e.trackList || []) {
+      const tid = /spotify:track:([A-Za-z0-9]{22})/.exec(x.uri || '')?.[1];
+      if (!tid || !x.title) continue; // podcasts episodes and local files have no track id
+      tracks.push(remember({
+        id: 'sp:' + tid, online: true, title: x.title, artist: x.subtitle || '',
+        album: ref.kind === 'album' ? e.name || '' : '', duration: x.duration ? x.duration / 1000 : 0,
+        explicit: !!x.isExplicit, cover: catalog.get('sp:' + tid)?.cover || (ref.kind === 'album' ? cover : null),
+      }));
+    }
+    if (!tracks.length) throw Object.assign(new Error('That playlist has no songs Vybe can import'), { status: 422 });
+    // (the server saves the catalog when it saves the new playlist)
+    if (ref.kind === 'playlist') fillSpotifyCovers(tracks.filter((t) => !t.cover).map((t) => t.id));
+    return { kind: ref.kind, name: e.name || e.title || 'Spotify playlist', description: ref.kind === 'album' ? e.subtitle || '' : '', cover, tracks, maybeMore: tracks.length >= 100 };
+  }
+  // Each song's own artwork, fetched in the background a few at a time after the import.
+  const coverQueue = [];
+  let coverWorkers = 0;
+  function fillSpotifyCovers(ids) {
+    coverQueue.push(...ids.filter((id) => !coverQueue.includes(id)));
+    while (coverWorkers < 3 && coverQueue.length) {
+      coverWorkers++;
+      (async () => {
+        while (coverQueue.length) {
+          const id = coverQueue.shift();
+          try {
+            const t = await spotifyTrack(id.slice(3));
+            const have = catalog.get(id);
+            if (have && t.cover) { have.cover = t.cover; saveCatalog(); }
+          } catch {}
+        }
+        coverWorkers--;
+      })();
+    }
   }
 
   // ---------------------------------------------------------------- yt-dlp
@@ -1069,6 +1162,6 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   return {
     loadCatalog, saveCatalog, remember, isOnlineId, catalog,
     search, searchYouTube, album, artist, artistImage, charts, getTrack, lookupTracks,
-    resolve, stream, warm, ensureYtdlp, ytMix, ytPlaylistSearch, ytPlaylist, findVideoId, BAD, resolveVideo, resolvedTrack, isArtist,
+    resolve, stream, warm, spotifyPlaylist, ensureYtdlp, ytMix, ytPlaylistSearch, ytPlaylist, findVideoId, BAD, resolveVideo, resolvedTrack, isArtist,
   };
 }
