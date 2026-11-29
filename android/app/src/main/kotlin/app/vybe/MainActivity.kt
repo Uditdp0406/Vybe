@@ -81,24 +81,76 @@ class MainActivity : Activity() {
         waitForServer()
     }
 
-    /** Node takes a second or two to start (longer on the very first launch). */
-    private fun waitForServer(tries: Int = 0) {
+    /** How the engine's server is doing right now. */
+    private enum class Engine { UP, STARTING, STUCK }
+
+    private fun probe(): Engine {
+        // Nothing listening yet: it's still starting (or gone).
+        val listening = runCatching {
+            java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", NodeRunner.PORT), 800) }
+        }.isSuccess
+        if (!listening) return Engine.STARTING
+        // Listening but not answering: the process is frozen or hung. (Phones freeze background
+        // apps to save battery; the system still accepts connections for a frozen process.)
+        val ok = runCatching {
+            (URL(home + "api/profile").openConnection() as HttpURLConnection).run {
+                connectTimeout = 800
+                readTimeout = 2500
+                try { responseCode == 200 } finally { disconnect() }
+            }
+        }.getOrDefault(false)
+        return if (ok) Engine.UP else Engine.STUCK
+    }
+
+    @Volatile private var waiting = false
+
+    /**
+     * Wait for the engine, then show Vybe. Node takes a second or two to start (longer on the
+     * very first launch). If the engine is stuck (frozen while the app sat in the background)
+     * or silently gone, end its process and let Android start a fresh one, instead of waiting
+     * forever on "Starting Vybe…".
+     */
+    private fun waitForServer(tries: Int = 0, stuck: Int = 0, restarts: Int = 0, since: Long = System.currentTimeMillis()) {
+        waiting = true
         thread {
-            val up = runCatching {
-                (URL(home + "api/profile").openConnection() as HttpURLConnection).run {
-                    connectTimeout = 500
-                    readTimeout = 1500
-                    responseCode == 200
-                }
-            }.getOrDefault(false)
+            val state = probe()
             // If the engine failed, say so right away (with its error) instead of waiting.
-            val failed = !up && tries > 4 && NodeRunner.crashed(this)
+            val failed = state != Engine.UP && tries > 4 && NodeRunner.crashed(this)
+            val waited = System.currentTimeMillis() - since
+            val restart = restarts < 2 && ((state == Engine.STUCK && stuck + 1 >= 2) || (state == Engine.STARTING && waited > 45_000))
+            if (restart) restartEngine()
             main.post {
                 when {
-                    up -> { NodeRunner.markHealthy(this); web.loadUrl(home) }
-                    !failed && tries < 120 -> main.postDelayed({ waitForServer(tries + 1) }, 500)
-                    else -> showError()
+                    state == Engine.UP -> { waiting = false; NodeRunner.markHealthy(this); web.loadUrl(home) }
+                    failed || tries >= 150 -> { waiting = false; showError() }
+                    restart -> main.postDelayed({ waitForServer(tries + 1, 0, restarts + 1, System.currentTimeMillis()) }, 800)
+                    else -> main.postDelayed({ waitForServer(tries + 1, if (state == Engine.STUCK) stuck + 1 else 0, restarts, since) }, 500)
                 }
+            }
+        }
+    }
+
+    /** End the engine's process; the player service is bound to it, so Android starts it again. */
+    private fun restartEngine() {
+        NodeRunner.log(this, "[Vybe] The engine wasn't answering; restarting it.")
+        val am = getSystemService(ActivityManager::class.java)
+        am.runningAppProcesses?.filter { it.processName.endsWith(":node") }?.forEach { android.os.Process.killProcess(it.pid) }
+        main.post { PlayerService.start(this) } // make sure something is there to bring it back
+    }
+
+    /**
+     * Back from the background: if the engine stopped answering meanwhile (frozen or ended by
+     * the phone), show "Starting Vybe…" and bring it back, then reload the page.
+     */
+    override fun onResume() {
+        super.onResume()
+        if (waiting || web.url?.startsWith(home) != true) return
+        thread {
+            if (probe() == Engine.UP) return@thread
+            main.post {
+                if (waiting) return@post
+                web.loadDataWithBaseURL(null, splash("Starting Vybe…"), "text/html", "utf-8", null)
+                waitForServer()
             }
         }
     }
