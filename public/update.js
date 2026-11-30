@@ -7,7 +7,7 @@
   const app = window.VybeAndroid;
   if (!app?.downloadUpdate) return;
   const REPO = 'Uditdp0406/Vybe';
-  const CHECK_EVERY = 12 * 3600 * 1000;
+  const CHECK_EVERY = 20 * 60 * 1000; // GitHub allows 60 checks an hour per network; this stays far below
 
   const installed = () => { try { return JSON.parse(app.deviceInfo()).version || ''; } catch { return ''; } };
   // "v1.4.0" vs "1.3.2": compare number by number
@@ -95,12 +95,19 @@
     b.disabled = false; b.textContent = 'Check for updates';
   });
 
-  // ---------------------------------------------------------------- on start
-  setTimeout(async () => {
-    try { await check(); } catch { return; }
+  // ---------------------------------------------------------------- on start, and when you come back
+  // Check when Vybe opens and whenever you return to it (at most every CHECK_EVERY), so a new
+  // release shows up the next time you open the app, not up to half a day later.
+  let checking = false;
+  async function checkAndTell() {
+    if (checking || ['downloading', 'checking', 'installing', 'permission', 'confirm'].includes(bar.dataset.state)) return;
+    checking = true;
+    try { await check(); } catch { return; } finally { checking = false; }
     const u = available();
     if (!u) return;
-    if (store.get('update.later', '') !== u.version) showBar();
+    if (store.get('update.later', '') !== u.version && bar.hidden) showBar();
     if (store.get('update.notified', '') !== u.version) { store.set('update.notified', u.version); app.notifyUpdate(u.version); }
-  }, 4000);
+  }
+  setTimeout(checkAndTell, 4000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(checkAndTell, 1500); });
 })();
