@@ -96,6 +96,7 @@ function renderNow() {
             <div class="np-title">${esc(t?.title || 'Nothing playing')}</div>
             ${t ? `<a class="np-artist" href="${esc(artistHref(t))}">${esc(t.artist)}</a>` : ''}
           </div>
+          ${window.vybeDownloadBtn?.(t) || ''}
           ${t ? `<button class="icon-btn like-btn ${liked ? 'on' : ''}" id="npLike" title="${liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}">${heartIco(liked)}</button>` : ''}
         </div>
         <div class="np-seek">

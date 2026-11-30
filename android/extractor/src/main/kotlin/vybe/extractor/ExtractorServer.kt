@@ -14,7 +14,7 @@ class ExtractorServer(port: Int) : NanoHTTPD("127.0.0.1", port) {
         return try {
             val body = when (session.uri.trim('/')) {
                 "health" -> mapOf("ok" to true)
-                "stream" -> Extractor.stream(p["id"].orEmpty())
+                "stream" -> Extractor.stream(p["id"].orEmpty(), p["format"] == "m4a")
                 "video" -> Extractor.video(p["id"].orEmpty())
                 "search" -> Extractor.search(p["q"].orEmpty(), p["n"]?.toIntOrNull() ?: 15)
                 "mix" -> Extractor.mix(p["id"].orEmpty())

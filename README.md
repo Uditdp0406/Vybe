@@ -47,6 +47,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - Liked Songs, plus local Songs, Albums and Artists views
 - **Your library** (the Library chip, or Playlists in the sidebar): Liked Songs and all your playlists in one place
 - Playlists: create (you name it first), rename, describe, delete, drag songs onto them in the sidebar, drag to reorder
+- **Download songs** to play them offline: **Download** in a song's ••• menu or on the Now Playing page, or **Download all** in a playlist or album's ••• menu. Downloaded songs (AAC .m4a with artwork, in `data/downloads`) play from the saved file with no internet, have a small green mark, and are listed under **Downloads** in Your library
 - **Import from Spotify**: paste a public Spotify playlist (or album) link in Your library and it becomes a Vybe playlist, up to 100 songs. Each song plays like any other: Vybe finds it on YouTube when you press play
 - Queue panel, *Play next* and *Add to queue*, shuffle, repeat all / repeat one
 - Remembers your queue, position, volume, shuffle and repeat between sessions
@@ -138,6 +139,8 @@ To try both features on one computer, run a second copy with its own data: `PORT
 - **Vybe's own server** runs inside the app on Node.js for Android ([nodejs-mobile](https://github.com/nodejs-mobile/nodejs-mobile)), so search, recommendations, Blend, Listen together and lyrics all work the same.
 - **yt-dlp is replaced by [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** (the library behind the NewPipe app), which finds the audio for each song. `online.js` uses it whenever `VYBE_EXTRACTOR` is set.
 - **The same UI** runs full screen, with play/pause/next/previous in the notification, on the lock screen and on headphones, and keeps playing with the screen off.
+- **Updates from inside the app:** Vybe checks GitHub Releases now and then. When there's a newer version it shows a banner (and a notification); **Update** downloads the APK, checks it's a newer Vybe, and opens Android's installer. The first time, Android asks you to allow Vybe to install apps. You can also check from **Settings → Check for updates**.
+- **Downloads** are also copied to the phone's **Music/Vybe** folder (Android 10+), so other music apps can play them. Turn that off in Settings.
 
 To install, copy the latest `dist/Vybe-*.apk` to your phone, open it, and allow installing from that app when Android asks. Your likes, playlists and listening history on the phone are separate from the ones on your computer.
 
@@ -150,7 +153,7 @@ gradle :app:assembleRelease
 
 The extractor can also run on a computer for testing: `gradle :extractor:run --args="4900"`, then start Vybe with `VYBE_EXTRACTOR=http://127.0.0.1:4900`.
 
-The APK is signed with this computer's Android debug key, so updates must be built on the same computer (or uninstall first). Playing your own music files isn't set up in the app yet.
+Every release must be signed with the same key, or phones refuse the update. The build uses this computer's Android debug key (`%USERPROFILE%\.android\debug.keystore`, backed up outside the repo); on another computer pass `-Pvybe.keystore=path\to\the.keystore`. Never put the key in the repo. Playing your own music files isn't set up in the app yet.
 
 ## Where your data lives
 

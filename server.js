@@ -205,7 +205,8 @@ state.blends ||= [];         // [{id, friendId, friendName, friendTracks, create
 const online = createOnline({ dataDir: DATA_DIR, binDir: path.join(__dirname, 'bin'), defaultCountry: config.country });
 await online.loadCatalog();
 for (const b of state.blends) for (const t of b.friendTracks) online.remember(t);
-const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id), ...recs.referenced()].filter(online.isOnlineId));
+let downloaded = {}; // downloaded songs (see "downloads" below)
+const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id), ...recs.referenced(), ...Object.keys(downloaded)].filter(online.isOnlineId));
 const saveState = () => { online.saveCatalog(referencedIds); return writeJson(STATE_FILE, state); };
 const recs = createRecommender({ online, state, save: () => saveState() });
 const lyrics = createLyrics({ dataDir: DATA_DIR });
@@ -245,7 +246,79 @@ app.post('/api/rescan', async (req, res) => {
   res.json({ ok: true, count: Object.keys(library.tracks).length });
 });
 
+// ---------- downloads (play offline) ----------
+// A downloaded song's audio (and artwork) are kept in data/downloads, and it plays from there
+// with no internet. data/downloads.json remembers what each file is.
+const DOWNLOAD_DIR = path.join(DATA_DIR, 'downloads');
+const DOWNLOADS_FILE = path.join(DATA_DIR, 'downloads.json');
+downloaded = await readJson(DOWNLOADS_FILE, {}); // track id -> { id, title, artist, album, duration, cover, file, mime, size, at }
+const saveDownloads = () => writeJson(DOWNLOADS_FILE, downloaded);
+const fileSafe = (id) => id.replace(/[^\w-]/g, '_');
+const downloadedPath = (d) => path.join(DOWNLOAD_DIR, d.file);
+// "Title - Artist" (for the copy saved to the phone's Music folder)
+const niceName = (t) => `${t.title} - ${t.artist}`.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Song';
+let downloadQueue = Promise.resolve();
+
+async function downloadSong(id, country) {
+  if (downloaded[id] && existsSync(downloadedPath(downloaded[id]))) return downloaded[id];
+  const { buf, mime, ext, track: t } = await online.fetchSong(id, country);
+  await fs.mkdir(DOWNLOAD_DIR, { recursive: true });
+  const base = fileSafe(id);
+  await fs.writeFile(path.join(DOWNLOAD_DIR, `${base}.${ext}`), buf);
+  let coverFile = null;
+  if (t.cover && /^https:\/\//.test(t.cover)) { // keep the artwork too, so it shows offline
+    try {
+      const r = await fetch(t.cover, { signal: AbortSignal.timeout(10000) });
+      if (r.ok && /^image\//.test(r.headers.get('content-type') || '')) {
+        coverFile = `${base}.jpg`;
+        await fs.writeFile(path.join(DOWNLOAD_DIR, coverFile), Buffer.from(await r.arrayBuffer()));
+      }
+    } catch {}
+  }
+  downloaded[id] = {
+    id, title: t.title, artist: t.artist, album: t.album || '', duration: t.duration || 0, cover: t.cover || null,
+    coverFile, file: `${base}.${ext}`, mime, size: buf.length, at: Date.now(), name: `${niceName(t)}.${ext}`,
+  };
+  await saveDownloads();
+  saveState(); // keeps the song's details in the catalog
+  return downloaded[id];
+}
+const publicDownload = (d) => ({ ...d, path: downloadedPath(d) });
+
+app.get('/api/downloads', (req, res) => res.json(Object.values(downloaded).sort((a, b) => b.at - a.at).map(publicDownload)));
+app.post('/api/downloads/:id', wrap(async (req) => {
+  const id = req.params.id;
+  if (!online.isOnlineId(id)) throw Object.assign(new Error('Only online songs can be downloaded'), { status: 400 });
+  absorb(req.body);
+  // one at a time, so a whole playlist doesn't fight over the connection
+  const job = downloadQueue.then(() => downloadSong(id, country(req)));
+  downloadQueue = job.catch(() => {});
+  return publicDownload(await job);
+}));
+app.delete('/api/downloads/:id', wrap(async (req) => {
+  const d = downloaded[req.params.id];
+  if (d) {
+    await fs.rm(downloadedPath(d), { force: true });
+    if (d.coverFile) await fs.rm(path.join(DOWNLOAD_DIR, d.coverFile), { force: true });
+    delete downloaded[req.params.id];
+    await saveDownloads();
+  }
+  return { ok: true };
+}));
+app.get('/api/downloads/:id/cover', (req, res) => {
+  const d = downloaded[req.params.id];
+  if (!d?.coverFile) return res.sendStatus(404);
+  res.set('Cache-Control', 'public, max-age=604800');
+  res.sendFile(path.join(DOWNLOAD_DIR, d.coverFile), (err) => { if (err && !res.headersSent) res.sendStatus(404); });
+});
+
 app.get('/api/stream/:id', async (req, res) => {
+  // Downloaded: play the saved file (works offline).
+  const d = downloaded[req.params.id];
+  if (d && existsSync(downloadedPath(d))) {
+    res.type(d.mime);
+    return res.sendFile(downloadedPath(d), { acceptRanges: true, dotfiles: 'allow' }, (err) => { if (err && !res.headersSent) res.sendStatus(404); });
+  }
   if (online.isOnlineId(req.params.id)) {
     try { await online.stream(req, res, req.params.id, req.query.country); }
     catch (e) {
@@ -278,6 +351,7 @@ app.get('/api/state', (req, res) => {
   res.json({
     playlists: state.playlists, likes: state.likes, plays: state.plays, history: state.history.slice(0, 100), tracks, country: configuredCountry,
     profile: state.profile, blends: state.blends.map(blendSummary), version: APP_VERSION,
+    downloads: Object.values(downloaded).map(publicDownload),
   });
 });
 

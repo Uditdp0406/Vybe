@@ -43,7 +43,7 @@ object Extractor {
     }
 
     /** Best audio-only stream that can be fetched with plain HTTP range requests. */
-    fun stream(id: String): Map<String, Any?> {
+    fun stream(id: String, m4a: Boolean = false): Map<String, Any?> {
         val info = StreamInfo.getInfo(yt, watchUrl(id))
         val all = info.audioStreams.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.isUrl }
         // Skip the volume-squashed "DRC" copies when a normal one exists.
@@ -55,7 +55,9 @@ object Extractor {
         val opus = setOf(MediaFormat.WEBMA_OPUS, MediaFormat.OPUS, MediaFormat.WEBMA)
         // Best sound first: Opus (~130-160 kbps) sounds clearer than AAC at the same size;
         // never the 48-70 kbps copies when a better one exists.
-        val best = audio.filter { it.format in opus && kbps(it) >= 96 }.maxByOrNull { kbps(it) }
+        // Downloads ask for AAC (.m4a): every music app and Android's Music folder take it, unlike Opus.
+        val best = (if (m4a) audio.filter { it.format == MediaFormat.M4A }.maxByOrNull { kbps(it) } else null)
+            ?: audio.filter { it.format in opus && kbps(it) >= 96 }.maxByOrNull { kbps(it) }
             ?: audio.filter { it.format == MediaFormat.M4A && kbps(it) >= 96 }.maxByOrNull { kbps(it) }
             ?: audio.maxByOrNull { kbps(it) }
             ?: error("No playable audio stream")

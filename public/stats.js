@@ -88,7 +88,8 @@ views.settings = function () {
         <input id="setName" class="set-input" maxlength="40" placeholder="Your name" value="${esc(myName())}"></label>
       ${STATS_URL ? `<label class="set-row"><span><b>Share usage info</b><small>Helps count how many people use Vybe. Shares ${SHARED_LIST}, about once a day. Never what you play or search. Turning it off deletes what was shared.</small></span>
         <input type="checkbox" id="setShare" class="switch" ${stats.on() ? 'checked' : ''}></label>` : ''}
-      <div class="set-row"><span><b>Version</b><small>${esc(stats.device().version || D.version || '')}</small></span></div>
+      ${window.vybeDownloadSetting?.() || ''}
+      <div class="set-row"><span><b>Version</b><small id="updateNote">${esc(stats.device().version || D.version || '')}</small></span>${window.vybeUpdateButton ? window.vybeUpdateButton() : ''}</div>
     </section>`;
 };
 

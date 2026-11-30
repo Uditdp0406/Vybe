@@ -1008,19 +1008,21 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     'bestaudio/best',
   ].join('/');
 
-  async function streamInfo(ytId) {
-    const hit = streamCache.get(ytId);
+  // m4a: AAC instead of Opus (for downloads: every music app and Android's Music folder take it)
+  async function streamInfo(ytId, { m4a = false } = {}) {
+    const key = m4a ? ytId + ':m4a' : ytId;
+    const hit = streamCache.get(key);
     if (hit) return hit;
     // Links from YouTube's TV client are often refused (403) when streamed, while the
     // visionOS client's links play reliably. Ask for that one first; fall back to yt-dlp's defaults.
     let info;
     if (EXTRACTOR) {
       // The extractor answers in this same shape: { url, headers, mime, size, duration }.
-      const x = await extractor('stream', { id: ytId });
+      const x = await extractor('stream', m4a ? { id: ytId, format: 'm4a' } : { id: ytId });
       if (!x?.url) throw new Error('No playable audio stream');
       info = { url: x.url, headers: x.headers || {}, mime: x.mime || 'audio/mp4', size: x.size || null, duration: x.duration || null };
     } else {
-      const args = ['-f', AUDIO_FORMAT, '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`];
+      const args = ['-f', m4a ? 'bestaudio[ext=m4a][format_id!*=drc]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/' + AUDIO_FORMAT : AUDIO_FORMAT, '--no-playlist', `https://www.youtube.com/watch?v=${ytId}`];
       let j;
       try { j = await ytJson(['--extractor-args', 'youtube:player_client=visionos', ...args]); }
       catch { j = await ytJson(args); }
@@ -1040,7 +1042,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     let ttl = 5 * 3600 * 1000;
     const exp = Number(new URL(f.url).searchParams.get('expire'));
     if (exp) ttl = Math.max(60000, exp * 1000 - Date.now() - 10 * 60 * 1000);
-    streamCache.set(ytId, info, ttl);
+    streamCache.set(key, info, ttl);
     saveStreams();
     return info;
   }
@@ -1113,8 +1115,9 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   class Download {
-    constructor(ytId, s) {
-      this.ytId = ytId; this.s = s;
+    // refresh: how to get a fresh link when this one expires
+    constructor(ytId, s, refresh = () => streamInfo(ytId)) {
+      this.ytId = ytId; this.s = s; this.refresh = refresh;
       this.buf = null; this.have = 0; this.total = 0;
       this.done = false; this.error = null; this.waiters = [];
       this.ac = new AbortController();
@@ -1135,7 +1138,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
             // the link expired: get a fresh one; it must be the same file to carry on
             r.body?.cancel();
             streamCache.m.delete(this.ytId);
-            const fresh = await streamInfo(this.ytId);
+            const fresh = await this.refresh();
             if (this.total && fresh.size && fresh.size !== this.total) throw Object.assign(new Error('the audio changed'), { fatal: true });
             this.s = fresh;
             if (++fails > 3) throw new Error('stream expired');
@@ -1177,9 +1180,9 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       downloads.delete(oldest);
     }
   }
-  function download(ytId, s) {
+  function download(ytId, s, refresh) {
     let dl = downloads.get(ytId);
-    if (!dl || (dl.error && !dl.error.tooBig)) dl = new Download(ytId, s); // a too-long one stays streamed
+    if (!dl || (dl.error && !dl.error.tooBig)) dl = new Download(ytId, s, refresh); // a too-long one stays streamed
     track(dl);
     return dl;
   }
@@ -1232,6 +1235,25 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     res.end();
   }
 
+  // A whole song's audio, for saving it to play offline: { buf, mime, ext, track }.
+  async function fetchSong(id, country) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const track = await getTrack(id, country);
+      const ytId = id.startsWith('yt:') ? id.slice(3) : await findVideoId(track); // (no need for the Opus link)
+      const key = ytId + ':m4a';
+      const s = await streamInfo(ytId, { m4a: true });
+      const dl = download(key, s, () => streamInfo(ytId, { m4a: true }));
+      while (!dl.done && !dl.error) await dl.more();
+      if (dl.error?.tooBig) throw Object.assign(new Error('This one is too long to download (over 40 MB)'), { status: 413 });
+      if (dl.error) {
+        if (attempt === 0) { streamCache.m.delete(key); downloads.delete(key); continue; }
+        throw dl.error;
+      }
+      const mime = dl.s.mime || 'audio/mp4';
+      return { buf: dl.buf, mime, ext: mime === 'audio/webm' ? 'webm' : mime === 'audio/mpeg' ? 'mp3' : 'm4a', track };
+    }
+  }
+
   async function stream(req, res, id, country) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const { ytId, stream: s } = await resolve(id, country);
@@ -1257,6 +1279,6 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   return {
     loadCatalog, saveCatalog, remember, isOnlineId, catalog,
     search, searchYouTube, album, artist, artistImage, charts, getTrack, lookupTracks,
-    resolve, stream, warm, spotifyPlaylist, ensureYtdlp, ytMix, ytPlaylistSearch, ytPlaylist, findVideoId, BAD, resolveVideo, resolvedTrack, isArtist,
+    resolve, stream, warm, fetchSong, spotifyPlaylist, ensureYtdlp, ytMix, ytPlaylistSearch, ytPlaylist, findVideoId, BAD, resolveVideo, resolvedTrack, isArtist,
   };
 }

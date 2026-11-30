@@ -713,6 +713,7 @@ function trackMenu(ids, x, y, { playlist } = {}) {
   } else {
     items.push({ text: `Like all ${ids.length}`, fn: () => ids.forEach((id) => toggleLike(id, true)) });
   }
+  items.push(...(window.vybeDownloadMenu?.(ids) || [])); // Download / Remove download
   openMenu(x, y, items);
 }
 function collectionMenu(ids, x, y, extra = []) {
@@ -722,6 +723,7 @@ function collectionMenu(ids, x, y, extra = []) {
     { text: 'Shuffle play', fn: () => playList(ids, -1, null, { forceShuffle: true }) },
     '-',
     { text: 'Add to playlist', sub: playlistSubmenu(ids) },
+    ...(window.vybeDownloadMenu?.(ids) || []),
     ...extra,
   ]);
 }
@@ -767,7 +769,7 @@ function rowHtml(lid, i, id, numbers, added, art) {
   const liked = D.likes.has(id);
   const addedTxt = added === 'Date added' ? ago(t.addedAt) : added === 'Plays' ? plural(D.plays[id] || 0, 'play') : added === 'From' ? blendFrom.get(id) || '' : '';
   const ah = albumHref(t);
-  return `<div class="tr" draggable="true" data-i="${i}" data-id="${esc(id)}">
+  return `<div class="tr${window.vybeDownloaded?.has(id) ? ' dl' : ''}" draggable="true" data-i="${i}" data-id="${esc(id)}">
     <div class="c-num"><span class="n" data-n="${n}">${n}</span><button class="p">${ico('play')}</button></div>
     <div class="c-title">${art ? artHtml(t.cover) : ''}<div><div class="t">${esc(t.title)}</div><div class="s">${explicitTag(t)}${t.video ? `<span class="e-tag yt" title="From YouTube">▶</span>` : ''}<a href="${esc(artistHref(t))}">${esc(t.artist)}</a></div></div></div>
     <div class="c-album">${ah ? `<a href="${esc(ah)}">${esc(t.album)}</a>` : esc(t.video ? 'YouTube' : t.album)}</div>
@@ -940,6 +942,7 @@ async function idsForPlayAttr(v) {
   if (type === 'charts') return (await getCharts()).songs.map((t) => t.id);
   if (type === 'track') return [id];
   if (type === 'blend') return (await getBlend(id)).tracks.map((t) => t.id);
+  if (type === 'downloads') return window.vybeDownloadIds?.() || [];
   return [];
 }
 function ctxFor(type, id) {
@@ -950,6 +953,7 @@ function ctxFor(type, id) {
   if (type === 'genre') return { type, id, name: id, href: `#/genre/${encodeURIComponent(id)}` };
   if (type === 'songs') return { type, id: 'all', name: 'Local files', href: '#/songs' };
   if (type === 'charts') return { type, id: country, name: `Top songs · ${COUNTRIES[country]}`, href: '#/charts' };
+  if (type === 'downloads') return { type, id: 'downloads', name: 'Downloads', href: '#/downloads' };
   if (type === 'blend') { const b = D.blends.find((x) => x.id === id); return { type, id, name: b ? blendName(b) : 'Blend', href: `#/blend/${id}` }; }
   return null;
 }
@@ -1230,6 +1234,7 @@ const views = {
         <div class="lib-actions"><button class="pill-btn" id="libNew">${ico('plus')} New playlist</button><button class="pill-btn ghost" id="libImport">Import from Spotify</button></div></div>
       <div class="grid">
       ${card({ title: 'Liked Songs', sub: plural(D.likes.size, 'song'), art: likedArt(), href: '#/liked', play: 'liked|liked' })}
+      ${window.vybeDownloadsCard?.() || ''}
       ${D.playlists.slice().reverse().map(playlistCard).join('')}</div>
       ${D.playlists.length ? '' : '<p class="hint">No playlists yet. Make one, or bring one over from Spotify.</p>'}`;
   },

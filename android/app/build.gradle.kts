@@ -26,8 +26,8 @@ android {
         applicationId = "app.vybe.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.3.2"
+        versionCode = 9
+        versionName = "1.4"
         // Phones are ARM. For the x86_64 emulator, build with -Pvybe.abis=x86_64
         ndk { abiFilters += ((findProperty("vybe.abis") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a")) }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_shared", "-DNODE_DIR=${nodeMobile.absolutePath.replace('\\', '/')}") } }
@@ -47,8 +47,22 @@ android {
         isCoreLibraryDesugaringEnabled = true // NewPipeExtractor uses newer Java APIs
     }
     kotlinOptions { jvmTarget = "17" }
+    // Every Vybe release must be signed with the same key, or phones refuse the update.
+    // It's this PC's Android debug key (backed up outside the repo); on another PC pass
+    // -Pvybe.keystore=path\to\vybe-signing.keystore. The build stops if the key isn't there,
+    // rather than quietly signing with a different one.
+    signingConfigs {
+        create("vybe") {
+            val path = (project.findProperty("vybe.keystore") as String?)
+                ?: File(System.getProperty("user.home"), ".android/debug.keystore").path
+            storeFile = File(path).also { require(it.isFile) { "Vybe signing key not found at $it (see 'Vybe signing key' backup)" } }
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
+        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("vybe") }
     }
     packaging {
         jniLibs { useLegacyPackaging = true }
@@ -69,7 +83,7 @@ val packNodeProject by tasks.registering(Zip::class) {
     from(repoRoot) {
         include("server.js", "online.js", "recommend.js", "lyrics.js", "romanize.js", "package.json", "public/**", "node_modules/**")
     }
-    // Node for Android can't load Unicode property data, so \p{…} patterns are a syntax error
+    // Node for Android can't load Unicode property data, so \p{â€¦} patterns are a syntax error
     // there. express's path-to-regexp uses them only to check route parameter names (Vybe's are
     // plain ASCII like :id): give the app's copy equivalent ASCII-plus-any-non-ASCII ranges.
     filesMatching("node_modules/path-to-regexp/dist/index.js") {
@@ -78,14 +92,14 @@ val packNodeProject by tasks.registering(Zip::class) {
                 .replace("\\p{ID_Continue}", "0-9A-Za-z_\\u00aa-\\uffff")
         }
     }
-    // Fail the build if any other \p{…} pattern sneaks into what the app loads.
+    // Fail the build if any other \p{â€¦} pattern sneaks into what the app loads.
     doLast {
         val zip = archiveFile.get().asFile
         ZipFile(zip).use { z ->
             val bad = z.entries().toList().filter { it.name.endsWith(".js") && !it.name.contains("/music-metadata/") && !it.name.contains("/file-type/") && !it.name.contains("/strtok3/") && !it.name.contains("/token-types/") }
                 .filter { e -> z.getInputStream(e).bufferedReader().readText().let { Regex("""\\[pP]\{""").containsMatchIn(it.replace(Regex("""//[^\n]*"""), "")) } }
                 .map { it.name }
-            if (bad.isNotEmpty()) throw GradleException("These files use \\p{…} regex patterns, which Node on Android rejects: $bad")
+            if (bad.isNotEmpty()) throw GradleException("These files use \\p{â€¦} regex patterns, which Node on Android rejects: $bad")
         }
     }
     archiveFileName.set("nodejs-project.zip")

@@ -238,7 +238,8 @@ h2.section a:hover { color: var(--text); background: var(--glass-2); }
 .genre .count { position: absolute; bottom: 14px; left: 18px; font: 600 12.5px var(--body); opacity: .85; }
 
 /* search results */
-.search-top { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 24px; }
+.search-top { display: grid; grid-template-columns: minmax(280px, 2fr) minmax(0, 3fr); gap: 24px; }
+.search-top > * { min-width: 0; } /* a long title must not widen the page */
 .top-result { background: var(--glass); border: 1px solid var(--line); border-radius: 24px; padding: 22px; cursor: pointer; position: relative; transition: background .2s; }
 .top-result:hover { background: var(--glass-2); }
 .top-result .art { width: 96px; height: 96px; border-radius: 18px; box-shadow: 0 10px 28px rgba(0, 0, 0, .4); }
@@ -330,7 +331,7 @@ h2.section a:hover { color: var(--text); background: var(--glass-2); }
   .tr.head { top: 68px; }
   .hero { flex-direction: column; align-items: flex-start; padding: 20px; gap: 18px; border-radius: 24px; }
   .hero .art { width: 168px; height: 168px; }
-  .search-top { grid-template-columns: 1fr; }
+  .search-top { grid-template-columns: minmax(0, 1fr); }
   .mobile-nav { display: flex !important; }
   .topbar .pill-btn, .scan-status { display: none; }
   .grid { gap: 10px; }
@@ -634,3 +635,38 @@ input.switch:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .lib-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .lib-actions .pill-btn { display: inline-flex; align-items: center; gap: 6px; }
 .lib-actions svg { width: 18px; height: 18px; fill: currentColor; }
+
+/* Phones: the page only scrolls up and down. Rows meant to swipe sideways (cards, chips) scroll
+   inside themselves; anything else too wide (a long title...) wraps or is cut off instead. */
+@media (max-width: 900px), (max-height: 520px) and (orientation: landscape) {
+  .main, #view { overflow-x: hidden; }
+  #view > *, .section, .hero, .hero-meta, .search-top, .top-result { min-width: 0; max-width: 100%; }
+  .top-result .t { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: clamp(22px, 7vw, 30px); }
+  .hero h1, .page-title { overflow-wrap: anywhere; }
+}
+
+/* "A new version is out" banner (Android app) */
+.update-bar { position: fixed; left: 12px; right: 12px; top: calc(env(safe-area-inset-top) + 84px); z-index: 60; display: flex; align-items: center; gap: 10px;
+  background: rgba(30, 24, 66, .96); border: 1px solid rgba(255, 255, 255, .14); border-radius: 18px; padding: 12px 12px 12px 16px; box-shadow: 0 16px 40px rgba(0, 0, 0, .5);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); max-width: 560px; margin: 0 auto; }
+.update-bar[hidden] { display: none; }
+.update-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.update-text small { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.update-prog { height: 4px; border-radius: 99px; background: rgba(255, 255, 255, .15); overflow: hidden; margin-top: 6px; }
+.update-prog i { display: block; height: 100%; background: var(--grad); transition: width .2s; }
+.update-bar .pill-btn { flex: none; }
+
+/* Downloads */
+.dl-art { background: linear-gradient(135deg, #1f8a70, #3fc6a0); display: grid; place-items: center; color: #fff; }
+.dl-art svg { width: 44%; height: 44%; fill: #fff; }
+.hero .dl-art svg { width: 40%; height: 40%; }
+.dl-btn svg { fill: currentColor; }
+.dl-btn.on { color: #3fd6a8; }
+.dl-btn.busy { animation: dlPulse 1s ease-in-out infinite; }
+@keyframes dlPulse { 50% { opacity: .35; } }
+/* a small green arrow after the title of downloaded songs */
+.tr.dl .c-title .t::after { content: ""; display: inline-block; width: 13px; height: 13px; margin-left: 7px; vertical-align: -1px; border-radius: 50%;
+  background: #3fd6a8 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%230b0a1a' d='M11 5h2v8.2l3-3 1.4 1.4-5.4 5.4-5.4-5.4L8 10.2l3 3z'/%3E%3C/svg%3E") center/11px no-repeat; }
+
+/* the update banner waits while Now Playing is open */
+body.np-open .update-bar { display: none; }

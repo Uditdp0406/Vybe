@@ -198,7 +198,58 @@ class MainActivity : Activity() {
     }
 
     /** What the page can ask of the app. */
+    /** Run a bit of JavaScript in the page (from any thread). */
+    fun runJs(js: String) { main.post { if (!isDestroyed) web.evaluateJavascript(js, null) } }
+
     inner class Bridge {
+        /** Download a newer release's APK and install it (see Updater). */
+        @JavascriptInterface
+        fun downloadUpdate(url: String) = Updater.download(this@MainActivity, url)
+
+        /** Install the already-downloaded update (after allowing "install unknown apps"). */
+        @JavascriptInterface
+        fun installUpdate() {
+            // The page waits for a bridge call to return; copying the APK takes a while, so do it
+            // in the background (doing it here froze the screen).
+            thread(name = "update-install") { Updater.install(this@MainActivity) }
+        }
+
+        /**
+         * Copy a downloaded song into the phone's Music/Vybe folder, so other apps can play it.
+         * Android 10+ (no storage permission needed for files an app adds itself).
+         */
+        @JavascriptInterface
+        fun saveToMusic(json: String) {
+            if (Build.VERSION.SDK_INT < 29) return
+            thread(name = "save-music") {
+                runCatching {
+                    val j = JSONObject(json)
+                    val src = java.io.File(j.getString("path")).canonicalFile
+                    // only Vybe's own downloads folder
+                    require(src.path.startsWith(java.io.File(filesDir, "data/downloads").canonicalPath + java.io.File.separator) && src.isFile)
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, j.optString("name", src.name))
+                        put(android.provider.MediaStore.Audio.Media.MIME_TYPE, j.optString("mime", "audio/mp4"))
+                        put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, "Music/Vybe")
+                        put(android.provider.MediaStore.Audio.Media.TITLE, j.optString("title"))
+                        put(android.provider.MediaStore.Audio.Media.ARTIST, j.optString("artist"))
+                        put(android.provider.MediaStore.Audio.Media.ALBUM, j.optString("album"))
+                        put(android.provider.MediaStore.Audio.Media.IS_MUSIC, 1)
+                        put(android.provider.MediaStore.Audio.Media.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)!!
+                    contentResolver.openOutputStream(uri)!!.use { out -> src.inputStream().use { it.copyTo(out) } }
+                    values.clear()
+                    values.put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0)
+                    contentResolver.update(uri, values, null, null)
+                }.onFailure { NodeRunner.log(this@MainActivity, "[Vybe] Couldn't save to Music: $it") }
+            }
+        }
+
+        /** Post an "update available" notification. */
+        @JavascriptInterface
+        fun notifyUpdate(version: String) = Updater.notify(this@MainActivity, version.take(20))
+
         @JavascriptInterface
         fun nowPlaying(json: String) {
             val j = JSONObject(json)
