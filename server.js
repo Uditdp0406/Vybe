@@ -78,6 +78,7 @@ function writeJson(file, data) {
 // ---------- library ----------
 let library = await readJson(LIBRARY_FILE, { tracks: {} }); // id -> track
 let scanning = null;
+let needsMusicPermission = false; // Android app: allowed to see the songs stored on the phone?
 let scanProgress = { done: 0, total: 0 };
 
 async function walk(dir, out = []) {
@@ -166,6 +167,17 @@ async function scanLibrary() {
     const t0 = Date.now();
     const files = [];
     for (const d of config.musicDirs) await walk(d, files);
+    // In the Android app, also every song stored on the phone (any folder), from Android's
+    // media library. It needs the "Music and audio" permission; until then the app asks.
+    needsMusicPermission = false;
+    if (process.env.VYBE_EXTRACTOR) {
+      try {
+        const r = await fetch(`${process.env.VYBE_EXTRACTOR}/media`, { signal: AbortSignal.timeout(20000) });
+        const j = await r.json();
+        if (j.permission === false) needsMusicPermission = true;
+        for (const f of j.files || []) if (typeof f === 'string' && AUDIO_TYPES[path.extname(f).toLowerCase()] && !files.includes(f)) files.push(f);
+      } catch (e) { console.warn('Could not list the phone\'s songs:', e.message); }
+    }
     scanProgress = { done: 0, total: files.length };
     const next = {};
     let changed = 0;
@@ -238,6 +250,7 @@ app.get('/api/library', (req, res) => {
     scanning: !!scanning,
     progress: scanProgress,
     musicDirs: config.musicDirs,
+    needsMusicPermission,
   });
 });
 

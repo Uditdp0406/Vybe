@@ -8,7 +8,11 @@ import fi.iki.elonen.NanoHTTPD
  * GET /stream?id=…, /video?id=…, /search?q=…&n=…, /mix?id=…, /health. Listens on
  * 127.0.0.1 only: nothing outside the phone can reach it.
  */
-class ExtractorServer(port: Int) : NanoHTTPD("127.0.0.1", port) {
+class ExtractorServer(
+    port: Int,
+    /** More questions the app can answer, e.g. "media": the songs stored on the phone. */
+    private val extra: Map<String, (Map<String, String>) -> Map<String, Any?>> = emptyMap(),
+) : NanoHTTPD("127.0.0.1", port) {
     override fun serve(session: IHTTPSession): Response {
         val p = session.parameters.mapValues { it.value.firstOrNull().orEmpty() }
         return try {
@@ -18,7 +22,7 @@ class ExtractorServer(port: Int) : NanoHTTPD("127.0.0.1", port) {
                 "video" -> Extractor.video(p["id"].orEmpty())
                 "search" -> Extractor.search(p["q"].orEmpty(), p["n"]?.toIntOrNull() ?: 15)
                 "mix" -> Extractor.mix(p["id"].orEmpty())
-                else -> return json(Response.Status.NOT_FOUND, mapOf("error" to "Not found"))
+                else -> extra[session.uri.trim('/')]?.invoke(p) ?: return json(Response.Status.NOT_FOUND, mapOf("error" to "Not found"))
             }
             json(Response.Status.OK, body)
         } catch (e: Exception) {

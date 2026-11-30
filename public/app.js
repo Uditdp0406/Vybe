@@ -1202,7 +1202,8 @@ const views = {
     after(() => setHero(null, '#1b5e3a'));
     return `<div class="hero"><div class="art" style="background:linear-gradient(135deg,#1db954,#0d4f2a);color:#fff">${ico('folder')}</div><div class="hero-meta">
       <div class="hero-type">Library</div><h1>Local files</h1><div class="hero-sub">${plural(D.tracks.length, 'song')}, ${fmtLong(total)} • <a href="#/albums">Albums</a> • <a href="#/artists">Artists</a></div></div></div>
-      ${actionBar('songs|all')}
+      ${musicPermissionCard()}
+      ${actionBar('songs|all')}${phoneApp() ? '<div class="songs-rescan"><button class="pill-btn small ghost" onclick="rescan()">Rescan</button></div>' : ''}
       ${trackTable(ids, ctxFor('songs'), { added: 'Date added', sort: songSort })}`;
   },
 
@@ -1318,7 +1319,25 @@ function discTables(allIds, ctx) {
     trackTable(ids, ctx, { album: false, numbers: 'track', art: false, playIds: allIds, offset: allIds.indexOf(ids[0]) })).join('');
 }
 
+// Android app: Vybe needs the "Music and audio" permission to see the songs on the phone.
+const phoneApp = () => !!window.VybeAndroid?.requestMusicPermission;
+function musicPermissionCard() {
+  if (!phoneApp() || !D.needsMusicPermission) return '';
+  return `<div class="perm-card">${ico('folder')}<div><b>Show the songs on your phone</b><small>Allow Vybe to see your music, and every song on the phone (Music, Download, WhatsApp Audio…) appears here.</small></div>
+    <button class="pill-btn" onclick="window.VybeAndroid.requestMusicPermission()">Allow</button></div>`;
+}
+// The answer to Android's permission question (settings: it sent you to the app's settings).
+window.vybeMusicPermission = (granted, settings) => {
+  if (granted) { toast('Looking for songs on your phone…'); rescan(); }
+  else if (settings) toast('Turn on "Music and audio" for Vybe in the settings that just opened, then come back and tap Rescan.', 6000);
+  else toast("Vybe can't see your songs without that permission", 4000);
+};
 function emptyLibrary() {
+  if (phoneApp()) {
+    return `${musicPermissionCard()}<div class="empty">${ico('folder')}<h3>No songs found on your phone</h3>
+      <p>${D.needsMusicPermission ? 'Allow Vybe to see your music (above), and your songs appear here.' : 'Songs you keep on the phone (in any folder) show up here. Added some? Tap Rescan.'}</p>
+      <p style="margin-top:24px"><button class="pill-btn" onclick="rescan()">Rescan</button></p></div>`;
+  }
   return `<div class="empty">${ico('folder')}<h3>No local files</h3>
     <p>Vybe streams songs from the internet — just <a href="#/search"><b>search</b></a>.</p>
     <p>If you also have your own music files, put them into:</p>
@@ -1526,6 +1545,7 @@ document.addEventListener('keydown', (e) => {
 async function loadLibrary() {
   const lib = await api('/api/library');
   D.scanning = lib.scanning; D.progress = lib.progress; D.scannedAt = lib.scannedAt; D.musicDirs = lib.musicDirs;
+  D.needsMusicPermission = !!lib.needsMusicPermission;
   indexLibrary(lib.tracks);
   renderScanStatus();
   return lib;

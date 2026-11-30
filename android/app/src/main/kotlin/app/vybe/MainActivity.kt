@@ -198,10 +198,32 @@ class MainActivity : Activity() {
     }
 
     /** What the page can ask of the app. */
+    /** Android's answer to "may Vybe see your music?" → tell the page (it rescans if yes). */
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != MUSIC_REQUEST) return
+        val granted = MediaLibrary.allowed(this)
+        // Asked before and turned down for good: Android won't ask again, so open Vybe's settings.
+        val settings = !granted && !shouldShowRequestPermissionRationale(MediaLibrary.PERMISSION)
+        if (settings) runCatching {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+        }
+        runJs("window.vybeMusicPermission && window.vybeMusicPermission($granted, $settings)")
+    }
+
     /** Run a bit of JavaScript in the page (from any thread). */
     fun runJs(js: String) { main.post { if (!isDestroyed) web.evaluateJavascript(js, null) } }
 
     inner class Bridge {
+        /** Ask to see the songs stored on the phone (Local files). */
+        @JavascriptInterface
+        fun requestMusicPermission() {
+            main.post {
+                if (MediaLibrary.allowed(this@MainActivity)) runJs("window.vybeMusicPermission && window.vybeMusicPermission(true, false)")
+                else requestPermissions(arrayOf(MediaLibrary.PERMISSION), MUSIC_REQUEST)
+            }
+        }
+
         /** Download a newer release's APK and install it (see Updater). */
         @JavascriptInterface
         fun downloadUpdate(url: String) = Updater.download(this@MainActivity, url)
@@ -279,6 +301,7 @@ class MainActivity : Activity() {
 
     companion object {
         @Volatile var instance: MainActivity? = null
+        private const val MUSIC_REQUEST = 7
         private val BG = Color.parseColor("#0b0a1a")
         private fun splash(text: String) =
             "<html><body style=\"margin:0;height:100vh;display:grid;place-items:center;background:#0b0a1a;color:#bab4da;font-family:sans-serif\">" +

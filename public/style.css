@@ -670,3 +670,12 @@ input.switch:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 /* the update banner waits while Now Playing is open */
 body.np-open .update-bar { display: none; }
+
+/* Local files (Android): "Show the songs on your phone" */
+.perm-card { display: flex; align-items: center; gap: 14px; background: var(--glass-2); border: 1px solid var(--line); border-radius: 20px; padding: 16px 18px; margin: 0 0 20px; }
+.perm-card > svg { width: 30px; height: 30px; fill: #3fd6a8; flex: none; }
+.perm-card > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.perm-card small { color: var(--muted); font-size: 13px; line-height: 1.45; }
+.perm-card .pill-btn { flex: none; }
+.songs-rescan { display: flex; justify-content: flex-end; margin: -8px 0 12px; }
+@media (max-width: 560px) { .perm-card { flex-wrap: wrap; } .perm-card .pill-btn { width: 100%; } }

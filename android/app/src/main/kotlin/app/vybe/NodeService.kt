@@ -27,7 +27,8 @@ class NodeService : Service() {
             }
             runCatching {
                 Extractor.init("IN")
-                ExtractorServer(NodeRunner.EXTRACTOR_PORT).start(30_000, true)
+                // "media": the songs stored on the phone, for the local files scan
+                ExtractorServer(NodeRunner.EXTRACTOR_PORT, mapOf("media" to { _ -> MediaLibrary.list(this) })).start(30_000, true)
             }.onFailure { NodeRunner.log(this, "[Vybe] Extractor failed to start: $it") }
             runCatching { NodeRunner.start(this) }
                 .onFailure { NodeRunner.log(this, "[Vybe] Node failed to start: $it") }
