@@ -85,6 +85,11 @@ window.vybeDownloadsCard = () => (DL.list.length
   : '');
 const dlIcon = () => '<svg viewBox="0 0 24 24"><path d="M11 3h2v9.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4 3.6 3.6zM5 18h14v2H5z"/></svg>';
 
+// Home: a Downloads tile next to Liked Songs, once something is downloaded.
+window.vybeDownloadsTile = () => (window.vybeDownloadIds().length
+  ? `<div class="quick-item" data-href="#/downloads"><div class="art dl-art">${dlIcon()}</div><span class="t">Downloads</span><button class="big-play" data-play="downloads|downloads" data-ctx="downloads|downloads">${ico('play')}</button></div>`
+  : '');
+
 // Now Playing: a download button next to the heart.
 window.vybeDownloadBtn = (t) => {
   if (!t || !isOnline(t.id)) return '';
@@ -123,5 +128,8 @@ document.addEventListener('change', (e) => { if (e.target.matches?.('[data-dl-ph
 
 (function start() {
   if (!D.profile) return setTimeout(start, 300); // wait until app.js has loaded your state
-  api('/api/downloads').then((list) => { absorbDownloads(list); if (['downloads', 'playlists', 'library'].includes(route.name)) render(); }).catch(() => {});
+  api('/api/downloads').then((list) => {
+    absorbDownloads(list);
+    if (['downloads', 'playlists', 'library'].includes(route.name) || (route.name === 'home' && list.length)) render();
+  }).catch(() => {});
 })();

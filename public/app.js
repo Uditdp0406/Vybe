@@ -1064,6 +1064,8 @@ const views = {
       const greet = hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
       const quick = [`<div class="quick-item" data-href="#/liked">${likedArt()}<span class="t">Liked Songs</span><button class="big-play" data-play="liked|liked" data-ctx="liked|liked">${ico('play')}</button></div>`];
       const recentAlbums = recentAlbumsFromHistory(12);
+      const dlTile = window.vybeDownloadsTile?.(); // shown once something is downloaded
+      if (dlTile) quick.push(dlTile);
       for (const pl of D.playlists.slice(-4).reverse()) quick.push(`<div class="quick-item" data-href="#/playlist/${pl.id}">${playlistArt(pl)}<span class="t">${esc(pl.name)}</span><button class="big-play" data-play="playlist|${pl.id}" data-ctx="playlist|${pl.id}">${ico('play')}</button></div>`);
       for (const a of recentAlbums) {
         if (quick.length >= 8) break;
@@ -1071,7 +1073,7 @@ const views = {
         quick.push(`<div class="quick-item" data-href="#/album/${encodeURIComponent(a.id)}">${artHtml(a.cover, '', 'album')}<span class="t">${esc(a.name)}</span><button class="big-play" data-play="album|${esc(a.id)}" data-ctx="album|${esc(a.id)}">${ico('play')}</button></div>`);
       }
       let h = `<div class="home-head"><h1 class="greeting">${greet}</h1>${countrySelect()}</div>
-        <div class="mobile-nav"><a class="chip" href="#/library">Library</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a><a class="chip" href="#/settings">Settings</a></div>
+        <div class="mobile-nav"><a class="chip" href="#/library">Library</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/downloads">Downloads</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a><a class="chip" href="#/settings">Settings</a></div>
         <div class="quick">${quick.join('')}</div>
         <div id="vibeHome"></div>`;
       after(() => window.renderVibeHome?.());

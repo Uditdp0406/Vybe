@@ -47,7 +47,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - Liked Songs, plus local Songs, Albums and Artists views
 - **Your library** (the Library chip, or Playlists in the sidebar): Liked Songs and all your playlists in one place
 - Playlists: create (you name it first), rename, describe, delete, drag songs onto them in the sidebar, drag to reorder
-- **Download songs** to play them offline: **Download** in a song's ••• menu or on the Now Playing page, or **Download all** in a playlist or album's ••• menu. Downloaded songs (AAC .m4a with artwork, in `data/downloads`) play from the saved file with no internet, have a small green mark, and are listed under **Downloads** in Your library
+- **Download songs** to play them offline: **Download** in a song's ••• menu or on the Now Playing page, or **Download all** in a playlist or album's ••• menu. Downloaded songs (AAC .m4a with artwork, in `data/downloads`) play from the saved file with no internet, have a small green mark, and are listed under **Downloads** (a chip and a tile on Home, the sidebar, and Your library)
 - **Import from Spotify**: paste a public Spotify playlist (or album) link in Your library and it becomes a Vybe playlist, up to 100 songs. Each song plays like any other: Vybe finds it on YouTube when you press play
 - Queue panel, *Play next* and *Add to queue*, shuffle, repeat all / repeat one
 - Remembers your queue, position, volume, shuffle and repeat between sessions
