@@ -391,6 +391,12 @@ app.get('/api/track/:id', wrap((req) => online.getTrack(req.params.id, country(r
 // Find and download the next song ahead of time so it starts instantly.
 app.post('/api/prepare/:id', wrap(async (req) => {
   if (!online.isOnlineId(req.params.id)) return { ok: true };
+  // Answer straight away (unless asked to wait): a page holding this request open for the
+  // seconds a YouTube lookup takes used up the few connections it has, so pages stalled.
+  if (!req.query.wait) {
+    online.resolve(req.params.id, country(req)).then((r) => online.warm(r.ytId, r.stream)).catch(() => {});
+    return { ok: true, started: true };
+  }
   const r = await online.resolve(req.params.id, country(req));
   online.warm(r.ytId, r.stream); // and download it, once the current song has finished downloading
   return { ok: true, ytId: r.ytId };

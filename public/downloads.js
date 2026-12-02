@@ -42,7 +42,7 @@ async function downloadSongs(ids) {
     const t = T(id);
     toast(total() > 1 ? `Downloading ${done + failed + 1} of ${total()}: ${t?.title || ''}` : `Downloading "${t?.title || 'song'}"…`, 60000);
     try {
-      const d = await api(withCountry(`/api/downloads/${encodeURIComponent(id)}`), { method: 'POST', body: { meta: metaFor([id]) } });
+      const d = await api(withCountry(`/api/downloads/${encodeURIComponent(id)}`), { method: 'POST', body: { meta: metaFor([id]) }, timeout: 120000 });
       absorbDownloads([d, ...DL.list.filter((x) => x.id !== id)]);
       if (toPhone()) {
         try { window.VybeAndroid.saveToMusic(JSON.stringify({ path: d.path, name: d.name, mime: d.mime, title: d.title, artist: d.artist, album: d.album })); } catch {}

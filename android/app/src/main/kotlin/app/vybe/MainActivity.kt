@@ -39,7 +39,46 @@ class MainActivity : Activity() {
         }
         PlayerService.start(this)
 
-        web = WebView(this).apply {
+        web = newWebView()
+        // Android 15 draws every app edge to edge, under the status bar and the gesture bar.
+        // Keep Vybe between them (and above the keyboard): the WebView sits in a plain frame
+        // that is padded by the bars' size. (Padding on the WebView itself does nothing: it
+        // draws its page over its own padding.) The frame's dark colour fills in behind the bars.
+        frame = android.widget.FrameLayout(this).apply { setBackgroundColor(BG) }
+        frame.addView(web, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(frame, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (Build.VERSION.SDK_INT >= 30) {
+            frame.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                WindowInsets.CONSUMED
+            }
+        } else {
+            frame.fitsSystemWindows = true
+        }
+        web.loadDataWithBaseURL(null, splash("Starting Vybe…"), "text/html", "utf-8", null)
+        waitForServer()
+    }
+
+    private lateinit var frame: android.widget.FrameLayout
+
+    /**
+     * The page's browser died in the background (Android does that to save memory, and the
+     * screen would stay blank for good): put a fresh one in its place and load Vybe again.
+     */
+    private fun replaceWebView() {
+        val old = web
+        web = newWebView()
+        frame.removeView(old)
+        runCatching { old.destroy() }
+        frame.addView(web, 0, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        web.loadDataWithBaseURL(null, splash("Starting Vybe…"), "text/html", "utf-8", null)
+        waitForServer()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun newWebView(): WebView =
+        WebView(this).apply {
             setBackgroundColor(BG)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -59,27 +98,22 @@ class MainActivity : Activity() {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, req.url)) }
                     return true
                 }
+
+                // The page's browser process died: replace it rather than leaving a blank screen.
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    if (view === web) main.post { replaceWebView() }
+                    return true
+                }
+
+                // Vybe's page itself failed to load (the engine was mid-restart): wait for it again.
+                override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (req.isForMainFrame && req.url.toString().startsWith(home) && !waiting) {
+                        view.loadDataWithBaseURL(null, splash("Starting Vybe…"), "text/html", "utf-8", null)
+                        waitForServer()
+                    }
+                }
             }
         }
-        // Android 15 draws every app edge to edge, under the status bar and the gesture bar.
-        // Keep Vybe between them (and above the keyboard): the WebView sits in a plain frame
-        // that is padded by the bars' size. (Padding on the WebView itself does nothing: it
-        // draws its page over its own padding.) The frame's dark colour fills in behind the bars.
-        val frame = android.widget.FrameLayout(this).apply { setBackgroundColor(BG) }
-        frame.addView(web, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        setContentView(frame, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        if (Build.VERSION.SDK_INT >= 30) {
-            frame.setOnApplyWindowInsetsListener { v, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                WindowInsets.CONSUMED
-            }
-        } else {
-            frame.fitsSystemWindows = true
-        }
-        web.loadDataWithBaseURL(null, splash("Starting Vybe…"), "text/html", "utf-8", null)
-        waitForServer()
-    }
 
     /** How the engine's server is doing right now. */
     private enum class Engine { UP, STARTING, STUCK }

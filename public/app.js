@@ -32,14 +32,29 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('vybe.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('vybe.' + k, JSON.stringify(v)); } catch {} },
 };
+// Talk to Vybe's server. Nothing may wait forever: every request has a time limit (a stuck
+// request used to leave a page spinning for good), and a read that fails because of the
+// connection gets one more try (e.g. right after the phone wakes the app up).
 async function api(url, opts = {}) {
-  const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
-  if (!res.ok) {
-    let msg = `${res.status}`;
-    try { msg = (await res.json()).error || msg; } catch {}
-    throw new Error(msg);
+  const { timeout = 20000, retry = !opts.method || opts.method === 'GET', ...rest } = opts;
+  for (let attempt = 0; ; attempt++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeout);
+    try {
+      const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...rest, body: rest.body ? JSON.stringify(rest.body) : undefined, signal: ac.signal });
+      if (!res.ok) {
+        let msg = `${res.status}`;
+        try { msg = (await res.json()).error || msg; } catch {}
+        throw Object.assign(new Error(msg), { http: res.status });
+      }
+      return await res.json();
+    } catch (e) {
+      const connection = !e.http; // didn't get an answer (timeout, dropped connection…)
+      if (retry && connection && attempt === 0) { await new Promise((r) => setTimeout(r, 600)); continue; }
+      if (connection) throw new Error(e.name === 'AbortError' ? "Vybe took too long to answer. Try again." : "Couldn't reach Vybe. Try again.");
+      throw e;
+    } finally { clearTimeout(timer); }
   }
-  return res.json();
 }
 
 // region for charts + catalog
@@ -371,7 +386,7 @@ audio.addEventListener('error', async () => {
   setLoading(false);
   const id = P.current, t = T(id);
   let why = '';
-  if (isOnline(id)) { try { await api(withCountry(`/api/prepare/${encodeURIComponent(id)}`), { method: 'POST' }); } catch (e) { why = e.message; } }
+  if (isOnline(id)) { try { await api(withCountry(`/api/prepare/${encodeURIComponent(id)}?wait=1`), { method: 'POST', timeout: 45000 }); } catch (e) { why = e.message; } }
   if (P.current !== id) return;
   P.failures++;
   toast(`Can't play "${t?.title}"${why ? ' — ' + why : ''}`, 4000);
@@ -636,7 +651,7 @@ function importSpotifyModal() {
     const go = $('[data-go]', m);
     go.disabled = true; go.textContent = 'Importing…';
     try {
-      const r = await api('/api/import/spotify', { method: 'POST', body: { url: f.url.value.trim(), name: f.name.value.trim() } });
+      const r = await api('/api/import/spotify', { method: 'POST', body: { url: f.url.value.trim(), name: f.name.value.trim() }, timeout: 60000 });
       register(r.tracks);
       D.playlists.push(r.playlist);
       m.hidden = true;
@@ -928,6 +943,7 @@ const getAlbum = (id) => cachedApi(`/api/album/${encodeURIComponent(id)}`).then(
 const getArtist = (id) => cachedApi(`/api/artist/${encodeURIComponent(id)}`).then((r) => { register(r.popular); return r; });
 const getCharts = () => cachedApi('/api/charts', 30 * 60 * 1000).then((r) => { register(r.songs); lastChart = r.songs.map((s) => s.id); return r; });
 let lastChart = [];
+let chartsFailed = null; // { e, at }: so Home doesn't keep retrying a failing chart request
 
 // [data-play] buttons on cards, headers, etc.  Format: "type|id"
 const splitAttr = (v) => { const [type, ...rest] = v.split('|'); return [type, rest.join('|')]; };
@@ -1056,9 +1072,26 @@ function parseRoute() {
 }
 window.addEventListener('hashchange', () => { parseRoute(); render(true); });
 
+// Coming back to Vybe (after a song in the background, another app, or hours away): make sure
+// the page is alive and current. A page that was loading or showing an error, or one left for
+// more than 10 minutes, is drawn again with fresh data.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const away = hiddenAt ? Date.now() - hiddenAt : 0;
+  const stuck = !!$('#view .loading-view') || /Couldn't load this|Charts unavailable/.test($('#view').textContent);
+  if (away > 10 * 60 * 1000) { netCache.clear(); chartsFailed = null; }
+  if (stuck || away > 10 * 60 * 1000) render(); // (dialogs sit outside the page, so they stay put)
+});
+
 const views = {
   home: {
-    load: () => getCharts().catch((e) => ({ error: e })),
+    // Home never waits long: if the charts are slow, show everything else now and add the
+    // charts when they arrive.
+    load: () => (chartsFailed && Date.now() - chartsFailed.at < 60000 ? Promise.resolve({ error: chartsFailed.e }) : Promise.race([
+      getCharts().then((r) => { chartsFailed = null; return r; }, (e) => { chartsFailed = { e, at: Date.now() }; return { error: e }; }),
+      new Promise((r) => setTimeout(() => r({ pending: true }), 2500)),
+    ])),
     html(ch) {
       const hr = new Date().getHours();
       const greet = hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
@@ -1079,7 +1112,13 @@ const views = {
       after(() => window.renderVibeHome?.());
       const recent = recentTracks(12);
       if (recent.length) h += `<h2 class="section">Recently played</h2><div class="grid row">${recent.map((id) => songCard(T(id))).join('')}</div>`;
-      if (ch.error) h += `<div class="empty small">${ico('wifiOff')}<h3>Charts unavailable</h3><p>${esc(ch.error.message)}</p></div>`;
+      if (ch.pending) {
+        h += `<h2 class="section">Top songs</h2><div class="vibe-loading"><div class="spinner"></div><span>Loading the charts…</span></div>`;
+        // draw them in as soon as they're here (if you're still on Home)
+        const at = location.hash;
+        const again = () => { if (location.hash === at && route.name === 'home') render(); };
+        getCharts().then(() => { chartsFailed = null; again(); }, (e) => { chartsFailed = { e, at: Date.now() }; again(); });
+      } else if (ch.error) h += `<div class="empty small">${ico('wifiOff')}<h3>Charts unavailable</h3><p>${esc(ch.error.message)}</p><p><button class="pill-btn small" onclick="chartsFailed = null; netCache.clear(); render()">Try again</button></p></div>`;
       else {
         if (ch.songs.length) h += `<h2 class="section">Top songs · ${esc(COUNTRIES[ch.country] || ch.country)} <a href="#/charts">Show all</a></h2>${trackTable(ch.songs.slice(0, 10).map((s) => s.id), ctxFor('charts'), { added: null, playIds: ch.songs.map((s) => s.id) })}`;
         if (ch.albums.length) h += `<h2 class="section">Popular albums</h2><div class="grid row">${ch.albums.map(albumCard).join('')}</div>`;
@@ -1426,7 +1465,8 @@ async function render(navigated = false) {
       // show a spinner only if loading takes a moment
       const slow = setTimeout(() => { if (token === renderToken) { view.innerHTML = loadingHtml(); } }, 120);
       const pending = afterQ; afterQ = [];
-      const data = await p;
+      // a page never spins forever: give up after 45s and offer Try again
+      const data = await Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('This is taking too long. Check your connection and try again.')), 45000))]);
       clearTimeout(slow);
       if (token !== renderToken) return;
       afterQ = pending;
@@ -1566,7 +1606,7 @@ async function rescan() {
   const poll = setInterval(async () => { const l = await api('/api/library').catch(() => null); if (l) { D.progress = l.progress; renderScanStatus(); } }, 700);
   try {
     const before = D.tracks.length;
-    await api('/api/rescan', { method: 'POST' });
+    await api('/api/rescan', { method: 'POST', timeout: 180000 }); // a big music collection takes a while
     await loadLibrary();
     const diff = D.tracks.length - before;
     toast(diff > 0 ? `Found ${plural(diff, 'new local song')}` : diff < 0 ? `${plural(-diff, 'local song')} removed` : `Local files up to date (${plural(D.tracks.length, 'song')})`);

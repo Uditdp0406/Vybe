@@ -51,18 +51,31 @@ const moodName = () => [MOOD_LIST.find(([m]) => m && m === mood)?.[1], GENRE_LIS
 
 // ---------------------------------------------------------------- Home: your vibe
 const recLists = new Map(); // section id -> { ids, title }
-let homeCache = null;       // { key, at, data }
+// The last recommendations for each mood/genre/country, kept (also across restarts) so Home
+// shows them at once and refreshes them quietly, instead of a spinner every time.
 const homeKey = () => `${mood}|${genre}|${P.current || ''}|${country}`;
+const baseKey = () => `${mood}|${genre}|${country}`;
+const homeCaches = new Map(Object.entries(store.get('homeRecs', {}))); // baseKey -> { key, at, data }
+function keepHome(entry) {
+  homeCaches.set(baseKey(), entry);
+  // keep just a few, small
+  const recent = [...homeCaches.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 4);
+  store.set('homeRecs', Object.fromEntries(recent));
+}
+const cachedHome = () => homeCaches.get(baseKey()) || null;
 async function getHomeRecs(force) {
   const key = homeKey();
-  if (!force && homeCache && homeCache.key === key && Date.now() - homeCache.at < 5 * 60 * 1000) return homeCache.data;
+  const hit = cachedHome();
+  if (!force && hit && hit.key === key && Date.now() - hit.at < 5 * 60 * 1000) return hit.data;
   const q = new URLSearchParams({ mood, genre });
   if (P.current && isOnline(P.current)) q.set('current', P.current);
-  const data = await api(withCountry(`/api/recs/home?${q}`));
+  const data = await api(withCountry(`/api/recs/home?${q}`), { timeout: 30000 });
   for (const s of data.sections) register(s.tracks);
-  homeCache = { key, at: Date.now(), data };
+  keepHome({ key, at: Date.now(), data });
   return data;
 }
+// songs in kept recommendations need registering after a restart
+for (const e of homeCaches.values()) for (const s of e.data?.sections || []) register(s.tracks);
 function recCard(sec, t, i) {
   return `<div class="card rec-card" data-rec="${esc(sec)}" data-i="${i}" data-id="${esc(t.id)}" title="Play ${esc(t.title)}">
     <div class="art-wrap">${artHtml(t.cover)}<button class="big-play card-play" tabindex="-1">${ico('play')}</button></div>
@@ -86,20 +99,23 @@ async function renderVibeHome(force) {
   const seq = ++vibeSeq;
   const chips = (list, cur, attr, name) => `<div class="vibe-moods" role="radiogroup" aria-label="${name}"><span class="chips-label">${name}</span>${list.map(([v, label]) =>
     `<button class="chip ${v === cur ? 'active' : ''}" ${attr}="${v}" role="radio" aria-checked="${v === cur}">${label}</button>`).join('')}</div>`;
+  // What we had before for this mood/genre shows straight away; fresh picks replace it when ready.
+  const old = cachedHome();
   box.innerHTML = `${chips(MOOD_LIST, mood, 'data-mood', 'Mood')}${chips(GENRE_LIST, genre, 'data-genre', 'Genre')}
-    <div id="vibeSections"><h2 class="section">${moodName() ? esc(moodName()) : 'Your vibe'}</h2><div class="vibe-loading"><div class="spinner"></div><span>Finding songs for your vibe…</span></div></div>`;
+    <div id="vibeSections">${old ? vibeSectionsHtml(old.data) : `<h2 class="section">${moodName() ? esc(moodName()) : 'Your vibe'}</h2><div class="vibe-loading"><div class="spinner"></div><span>Finding songs for your vibe…</span></div>`}</div>`;
+  if (old) updatePlayingMarks();
   try {
     const data = await getHomeRecs(force);
     if (seq !== vibeSeq) return;
     const el = $('#vibeSections');
-    if (el) el.innerHTML = vibeSectionsHtml(data);
-    updatePlayingMarks();
+    if (el && data !== old?.data) { el.innerHTML = vibeSectionsHtml(data); updatePlayingMarks(); }
   } catch (e) {
-    if (seq !== vibeSeq) return;
+    if (seq !== vibeSeq || old) return; // keep showing the last picks
     const el = $('#vibeSections');
-    if (el) el.innerHTML = `<p class="sec-sub">Couldn't load recommendations: ${esc(e.message)}</p>`;
+    if (el) el.innerHTML = `<p class="sec-sub">Couldn't load recommendations: ${esc(e.message)} <button class="pill-btn small" data-vibe-retry>Try again</button></p>`;
   }
 }
+view.addEventListener('click', (e) => { if (e.target.closest('[data-vibe-retry]')) renderVibeHome(true); });
 window.renderVibeHome = renderVibeHome;
 
 const recCtx = (sec) => ({ type: 'vibe', id: sec, name: recLists.get(sec)?.title || 'Your vibe', href: '#/' });
@@ -140,7 +156,7 @@ function radioSeed() {
   return D.history.find((h) => isOnline(h.id))?.id || null;
 }
 async function fetchRadio(seed, exclude) {
-  const r = await api(withCountry('/api/recs/radio'), { method: 'POST', body: { seed, exclude, meta: metaFor([seed]) } });
+  const r = await api(withCountry('/api/recs/radio'), { method: 'POST', body: { seed, exclude, meta: metaFor([seed]) }, timeout: 45000 });
   register(r.tracks);
   return r.tracks.map((t) => t.id);
 }
@@ -206,7 +222,12 @@ async function startRadio(id) {
 async function notInterested(t) {
   await api(`/api/dislikes/${encodeURIComponent(t.id)}`, { method: 'PUT', body: { on: true, meta: metaFor([t.id]) } }).catch(() => {});
   toast(`Got it. Vybe won't suggest "${t.title}" again.`);
-  homeCache = null;
+  // drop it from the remembered recommendations too, and fetch fresh ones next time
+  for (const e of homeCaches.values()) {
+    e.at = 0;
+    for (const s of e.data?.sections || []) s.tracks = s.tracks.filter((x) => x.id !== t.id);
+  }
+  store.set('homeRecs', Object.fromEntries(homeCaches));
   if (P.current === t.id) next();
   else {
     // drop it from what's coming up

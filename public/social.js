@@ -54,7 +54,7 @@ async function saveName(name) {
   D.profile = await api('/api/profile', { method: 'PUT', body: { name } });
 }
 async function addFriendCode(code) {
-  const b = await api(withCountry('/api/blends'), { method: 'POST', body: { code } });
+  const b = await api(withCountry('/api/blends'), { method: 'POST', body: { code }, timeout: 45000 });
   await refreshBlends();
   return b;
 }
