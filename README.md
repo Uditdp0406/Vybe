@@ -53,7 +53,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 - Remembers your queue, position, volume, shuffle and repeat between sessions
 - OS media keys and lock-screen controls (Media Session API)
 - Multi-select rows (Shift/Ctrl/Cmd-click, Ctrl/Cmd+A), right-click menus
-- Fits any screen: small and large phones (also sideways and with big system fonts), tablets and wide monitors
+- Fits any screen: small and large phones (also sideways and with big system fonts), tablets and wide monitors. On phones a tab bar at the bottom (Home · Search · Library · Settings) takes you anywhere, and **Your library** gathers Liked Songs, Downloads, Local files, Charts, Blend, Listen together and your playlists
 - Lyrics that follow the song, in English letters or the song's own script
 - Recommendations from your listening, steerable by mood; autoplay and song radio
 - Blend: a shared playlist mixed from your taste and a friend's

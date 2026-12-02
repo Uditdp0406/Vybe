@@ -101,7 +101,10 @@ async function renderVibeHome(force) {
     `<button class="chip ${v === cur ? 'active' : ''}" ${attr}="${v}" role="radio" aria-checked="${v === cur}">${label}</button>`).join('')}</div>`;
   // What we had before for this mood/genre shows straight away; fresh picks replace it when ready.
   const old = cachedHome();
-  box.innerHTML = `${chips(MOOD_LIST, mood, 'data-mood', 'Mood')}${chips(GENRE_LIST, genre, 'data-genre', 'Genre')}
+  // One row of moods, and genre as a single compact picker (13 genres made a second long row).
+  const genrePick = `<label class="genre-pick${genre ? ' on' : ''}"><span>Genre</span><select data-genre-select aria-label="Genre">${GENRE_LIST.map(([v, label]) =>
+    `<option value="${v}" ${v === genre ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
+  box.innerHTML = `<div class="vibe-bar">${chips(MOOD_LIST, mood, 'data-mood', 'Mood')}${genrePick}</div>
     <div id="vibeSections">${old ? vibeSectionsHtml(old.data) : `<h2 class="section">${moodName() ? esc(moodName()) : 'Your vibe'}</h2><div class="vibe-loading"><div class="spinner"></div><span>Finding songs for your vibe…</span></div>`}</div>`;
   if (old) updatePlayingMarks();
   try {
@@ -116,6 +119,10 @@ async function renderVibeHome(force) {
   }
 }
 view.addEventListener('click', (e) => { if (e.target.closest('[data-vibe-retry]')) renderVibeHome(true); });
+view.addEventListener('change', (e) => {
+  if (!e.target.matches?.('[data-genre-select]')) return;
+  genre = e.target.value; store.set('genre', genre); renderVibeHome();
+});
 window.renderVibeHome = renderVibeHome;
 
 const recCtx = (sec) => ({ type: 'vibe', id: sec, name: recLists.get(sec)?.title || 'Your vibe', href: '#/' });

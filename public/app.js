@@ -1071,6 +1071,8 @@ function parseRoute() {
   Object.assign(route, { name: decodeURIComponent(name) || 'home', id: arg, q: arg });
 }
 window.addEventListener('hashchange', () => { parseRoute(); render(true); });
+// Search tab: open search with the cursor in the search bar
+$('#tabbar')?.addEventListener('click', (e) => { if (e.target.closest('[data-tab="search"]')) setTimeout(() => $('#searchInput').focus(), 50); });
 
 // Coming back to Vybe (after a song in the background, another app, or hours away): make sure
 // the page is alive and current. A page that was loading or showing an error, or one left for
@@ -1106,7 +1108,6 @@ const views = {
         quick.push(`<div class="quick-item" data-href="#/album/${encodeURIComponent(a.id)}">${artHtml(a.cover, '', 'album')}<span class="t">${esc(a.name)}</span><button class="big-play" data-play="album|${esc(a.id)}" data-ctx="album|${esc(a.id)}">${ico('play')}</button></div>`);
       }
       let h = `<div class="home-head"><h1 class="greeting">${greet}</h1>${countrySelect()}</div>
-        <div class="mobile-nav"><a class="chip" href="#/library">Library</a><a class="chip" href="#/liked">Liked</a><a class="chip" href="#/downloads">Downloads</a><a class="chip" href="#/charts">Charts</a><a class="chip" href="#/songs">Local files</a><a class="chip" href="#/blend">Blend</a><a class="chip" href="#/together">Listen together</a><a class="chip" href="#/settings">Settings</a></div>
         <div class="quick">${quick.join('')}</div>
         <div id="vibeHome"></div>`;
       after(() => window.renderVibeHome?.());
@@ -1272,13 +1273,24 @@ const views = {
       $('#libNew').onclick = () => newPlaylistModal();
       $('#libImport').onclick = () => importSpotifyModal();
     });
-    return `<div class="lib-top"><h1 class="page-title">Your library</h1>
-        <div class="lib-actions"><button class="pill-btn" id="libNew">${ico('plus')} New playlist</button><button class="pill-btn ghost" id="libImport">Import from Spotify</button></div></div>
-      <div class="grid">
-      ${card({ title: 'Liked Songs', sub: plural(D.likes.size, 'song'), art: likedArt(), href: '#/liked', play: 'liked|liked' })}
-      ${window.vybeDownloadsCard?.() || ''}
-      ${D.playlists.slice().reverse().map(playlistCard).join('')}</div>
-      ${D.playlists.length ? '' : '<p class="hint">No playlists yet. Make one, or bring one over from Spotify.</p>'}`;
+    // everything of yours in one tidy place: big tiles first, then your playlists
+    const dlCount = window.vybeDownloadIds?.().length || 0;
+    const tile = (href, art, title, sub) => `<a class="hub-tile" href="${href}">${art}<span><b>${title}</b><small>${sub}</small></span></a>`;
+    const icoArt = (cls, name) => `<div class="art hub-art ${cls}">${ico(name)}</div>`;
+    const people = 'M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zm7.5 1a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM9 13c3.9 0 7 1.8 7 4.2V20H2v-2.8C2 14.8 5.1 13 9 13zm7.6.1c2.5.4 4.4 1.8 4.4 3.6V20h-3v-2.8c0-1.6-.6-3-1.4-4.1z';
+    const waves = 'M3 10h2v4H3zm4-3h2v10H7zm4-4h2v18h-2zm4 4h2v10h-2zm4 3h2v4h-2z';
+    return `<h1 class="page-title">Your library</h1>
+      <div class="hub">
+        ${tile('#/liked', likedArt('hub-art'), 'Liked Songs', plural(D.likes.size, 'song'))}
+        ${tile('#/downloads', `<div class="art hub-art dl-art"><svg viewBox="0 0 24 24"><path d="M11 3h2v9.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4 3.6 3.6zM5 18h14v2H5z"/></svg></div>`, 'Downloads', dlCount ? `${plural(dlCount, 'song')} · offline` : 'Play offline')}
+        ${tile('#/songs', icoArt('hub-files', 'folder'), 'Local files', D.tracks.length ? plural(D.tracks.length, 'song') : 'Songs on this device')}
+        ${tile('#/charts', icoArt('hub-charts', 'chart'), 'Charts', `Top songs · ${esc(COUNTRIES[country] || country)}`)}
+        ${tile('#/blend', `<div class="art hub-art hub-blend"><svg viewBox="0 0 24 24"><path d="${people}"/></svg></div>`, 'Blend', 'Mix your taste with a friend')}
+        ${tile('#/together', `<div class="art hub-art hub-together"><svg viewBox="0 0 24 24"><path d="${waves}"/></svg></div>`, 'Listen together', 'Same song, same moment')}
+      </div>
+      <div class="lib-top"><h2 class="section">Your playlists</h2>
+        <div class="lib-actions"><button class="pill-btn small" id="libNew">${ico('plus')} New</button><button class="pill-btn small ghost" id="libImport">Import from Spotify</button></div></div>
+      ${D.playlists.length ? `<div class="grid">${D.playlists.slice().reverse().map(playlistCard).join('')}</div>` : '<p class="hint">No playlists yet. Make one, or bring one over from Spotify.</p>'}`;
   },
   library() { return views.playlists(); },
 
@@ -1454,6 +1466,10 @@ async function render(navigated = false) {
   // The search bar stays at the top of every page; it shows your query only on results.
   if (route.name !== 'search' && document.activeElement !== $('#searchInput')) { $('#searchInput').value = ''; $('#searchClear').hidden = true; }
   $$('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === route.name));
+  // phones: highlight the tab for this part of Vybe
+  const tab = route.name === 'home' ? 'home' : route.name === 'search' ? 'search' : route.name === 'settings' ? 'settings'
+    : ['library', 'playlists', 'playlist', 'liked', 'downloads', 'songs', 'albums', 'artists', 'charts', 'blend', 'together'].includes(route.name) ? 'library' : '';
+  $$('#tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   $$('.lib-item').forEach((el) => el.classList.toggle('active', el.dataset.href === key));
   const v = views[route.name] || notFound;
   afterQ = [];
