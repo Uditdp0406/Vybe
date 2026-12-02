@@ -400,8 +400,24 @@ export function createRecommender({ online, state, save, log = console }) {
       .map(([id, w]) => ({ ...cat(id), w: Math.round(w * 10) / 10 }));
   }
 
+  // Your taste in artists and genres, for Blend: the same learned weights recommendations use.
+  function tasteSummary({ artists = 30, genres = 10 } = {}) {
+    const P = profile();
+    const r = (x) => Math.round(x * 10) / 10;
+    return {
+      artists: [...P.A].filter(([, w]) => w > 0.3).sort((a, b) => b[1] - a[1]).slice(0, artists)
+        .map(([k, w]) => [k, P.names.get(k) || k, r(w)]),
+      genres: [...P.G].filter(([k, w]) => k && w > 0.2).sort((a, b) => b[1] - a[1]).slice(0, genres).map(([k, w]) => [k, r(w)]),
+      dislikedKeys: P.dislikedKeys,
+    };
+  }
+  // Songs that fit several songs at once (the YouTube Mixes they share), for Blend's
+  // "for both of you" picks.
+  const mixFor = ({ seeds, country, exclude = [], size = 20 }) =>
+    vibeList({ seeds: seeds.filter((id) => cat(id)), country, size, exclude, cap: 2, artist: false });
+
   return {
-    recordListen, setDislike, home, radio, referenced, topTaste,
+    recordListen, setDislike, home, radio, referenced, topTaste, tasteSummary, mixFor,
     moods: Object.entries(MOODS).map(([id, m]) => ({ id, label: m.label })),
     genres: Object.entries(GENRES).map(([id, g]) => ({ id, label: g.label })),
   };

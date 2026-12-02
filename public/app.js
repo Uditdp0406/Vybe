@@ -786,7 +786,7 @@ function rowHtml(lid, i, id, numbers, added, art) {
   const ah = albumHref(t);
   return `<div class="tr${window.vybeDownloaded?.has(id) ? ' dl' : ''}" draggable="true" data-i="${i}" data-id="${esc(id)}">
     <div class="c-num"><span class="n" data-n="${n}">${n}</span><button class="p">${ico('play')}</button></div>
-    <div class="c-title">${art ? artHtml(t.cover) : ''}<div><div class="t">${esc(t.title)}</div><div class="s">${explicitTag(t)}${t.video ? `<span class="e-tag yt" title="From YouTube">▶</span>` : ''}<a href="${esc(artistHref(t))}">${esc(t.artist)}</a></div></div></div>
+    <div class="c-title">${art ? artHtml(t.cover) : ''}<div><div class="t">${esc(t.title)}</div><div class="s">${added === 'From' && addedTxt ? `<span class="from-tag">${esc(addedTxt)}</span>` : ''}${explicitTag(t)}${t.video ? `<span class="e-tag yt" title="From YouTube">▶</span>` : ''}<a href="${esc(artistHref(t))}">${esc(t.artist)}</a></div></div></div>
     <div class="c-album">${ah ? `<a href="${esc(ah)}">${esc(t.album)}</a>` : esc(t.video ? 'YouTube' : t.album)}</div>
     <div class="c-added">${esc(addedTxt)}</div>
     <div class="c-dur"><button class="icon-btn like-btn ${liked ? 'on' : ''}" title="Like">${heartIco(liked)}</button><span>${t.duration ? fmt(t.duration) : ''}</span><button class="icon-btn more-btn" title="More">${ico('more')}</button></div>

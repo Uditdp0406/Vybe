@@ -41,7 +41,7 @@ function blendArt(b, cls = '') {
 async function getBlend(id) {
   const b = await api(withCountry(`/api/blends/${encodeURIComponent(id)}`));
   register(b.tracks);
-  for (const t of b.tracks) blendFrom.set(t.id, t.from === 'both' ? 'Both of you' : t.from === 'me' ? 'You' : b.friend);
+  for (const t of b.tracks) blendFrom.set(t.id, t.from === 'both' ? 'Both of you' : t.from === 'new' ? 'New for you both' : t.from === 'me' ? 'You' : b.friend);
   return b;
 }
 async function refreshBlends() {
@@ -122,34 +122,68 @@ function blendHome({ mine, blends }) {
       </section>
     </div>
     ${blends.length ? `<h2 class="section">Your Blends</h2><div class="grid">${blends.map((b) => card({
-      title: blendName(b), sub: esc(b.match != null ? `${b.match}% taste match` : plural(b.count, 'song')),
+      title: blendName(b), sub: esc(b.match != null ? `${b.match}% match · ${b.verdict}` : plural(b.count, 'song')),
       art: blendArt(b), href: `#/blend/${b.id}`, play: `blend|${b.id}`,
     })).join('')}</div>` : ''}`;
+}
+
+// The match score as a ring, what it's made of, and what you have in common.
+const PART_LABELS = { artists: 'Artists', songs: 'Songs', genres: 'Genres', languages: 'Languages' };
+function blendScore(b) {
+  if (b.match == null) return '';
+  const r = 34, c = 2 * Math.PI * r;
+  const bars = Object.entries(PART_LABELS).filter(([k]) => b.parts?.[k] != null)
+    .map(([k, label]) => `<div class="bs-part"><span>${label}</span><i><b style="width:${b.parts[k]}%"></b></i><em>${b.parts[k]}%</em></div>`).join('');
+  const common = b.inCommon || {};
+  const into = [...(common.genres || []), ...(common.languages || []).filter((l) => !(common.genres || []).includes(l))];
+  const chips = (title, list) => (list?.length ? `<div class="bs-common"><span>${title}</span>${list.map((x) => `<em>${esc(x)}</em>`).join('')}</div>` : '');
+  return `<section class="blend-score box">
+      <div class="bs-ring"><svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="${r}" class="bs-track"/>
+        <circle cx="40" cy="40" r="${r}" class="bs-fill" stroke-dasharray="${(c * b.match) / 100} ${c}"/></svg>
+        <div><b>${b.match}%</b><small>match</small></div></div>
+      <div class="bs-info">
+        <h3>${esc(b.verdict)}</h3>
+        <div class="bs-parts">${bars}</div>
+        ${chips('You both play', common.artists)}${chips('Both into', into)}
+        ${b.early ? '<p class="hint">Early days: one of you has only a few songs so far, so this gets more accurate as you both listen.</p>' : ''}
+      </div>
+    </section>`;
 }
 
 function blendPage(b) {
   const ids = b.tracks.map((t) => t.id);
   const total = b.tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  const counts = {};
+  for (const t of b.tracks) counts[t.from] = (counts[t.from] || 0) + 1;
   const updateFriend = () => pasteCodeModal(`Update ${b.friend}'s taste`, `Ask ${b.friend} for a new taste code from their Vybe and paste it here.`, async (code) => {
     const nb = await addFriendCode(code);
     if (nb.id !== b.id) location.hash = `#/blend/${nb.id}`; else render();
     toast('Blend updated');
   });
+  const refresh = async (btn) => {
+    if (btn) { btn.disabled = true; btn.textContent = 'Finding songs…'; }
+    try { await api(`/api/blends/${b.id}/refresh`, { method: 'POST', timeout: 45000 }); toast('New songs for you both'); render(); }
+    catch (e) { toast(e.message, 4000); if (btn) { btn.disabled = false; btn.textContent = 'New picks'; } }
+  };
   after(() => {
     setHero(null, colorFor(b.friend));
     $('#blendLive').onclick = () => { location.hash = '#/together'; };
+    $('#blendRefresh').onclick = (e) => refresh(e.currentTarget);
   });
   bindActionBar(() => ids, ['-',
+    { text: 'New picks for both of you', fn: () => refresh() },
     { text: `Update ${b.friend}'s taste`, fn: updateFriend },
     { text: 'Save as playlist', fn: () => createPlaylist(blendName(b), ids) },
     { text: 'Delete Blend', fn: async () => { await api(`/api/blends/${b.id}`, { method: 'DELETE' }); await refreshBlends(); location.hash = '#/blend'; } },
   ]);
   const mineOnly = b.mineCount < 5 ? `<p class="hint">You've liked or played only ${plural(b.mineCount, 'song')}, so this is mostly ${esc(b.friend)}'s taste for now. It updates as you listen.</p>` : '';
+  const made = [counts.both && `${plural(counts.both, 'song')} you both love`, (counts.me || counts.friend) && 'turns between your favourites', counts.new && `${counts.new} new for you both`].filter(Boolean).join(', ');
   return `<div class="hero">${blendArt(b)}<div class="hero-meta"><div class="hero-type">Blend</div>
       <h1 class="${blendName(b).length > 24 ? 'long' : ''}">${esc(blendName(b))}</h1>
-      <div class="hero-desc">${b.shared ? `${plural(b.shared, 'song')} you both love, then turns between your favourites.` : 'Turns between your favourites and theirs.'} Updates as you listen.</div>
-      <div class="hero-sub">${b.match != null ? `<b>${b.match}% taste match</b> • ` : ''}${plural(ids.length, 'song')}${ids.length ? ', ' + fmtLong(total) : ''} • ${esc(b.friend)}'s taste from ${ago(b.updatedAt)}</div></div></div>
-    ${actionBar(`blend|${b.id}`, { extra: `<button class="pill-btn ghost" id="blendLive">Listen together</button>` })}
+      <div class="hero-desc">${made ? esc(made[0].toUpperCase() + made.slice(1)) + '. ' : ''}Updates as you listen.</div>
+      <div class="hero-sub">${plural(ids.length, 'song')}${ids.length ? ', ' + fmtLong(total) : ''} • ${esc(b.friend)}'s taste from ${ago(b.updatedAt)}</div></div></div>
+    ${actionBar(`blend|${b.id}`, { extra: '<button class="pill-btn ghost" id="blendRefresh">New picks</button><button class="pill-btn ghost" id="blendLive">Listen together</button>' })}
+    ${blendScore(b)}
     ${mineOnly}
     ${ids.length ? trackTable(ids, ctxFor('blend', b.id), { added: 'From' }) : `<div class="empty"><h3>Nothing to blend yet</h3><p>Like or play a few songs, and ask ${esc(b.friend)} to send a new code.</p></div>`}`;
 }

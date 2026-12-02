@@ -81,7 +81,7 @@ dependencies {
 // assets. The app unpacks it on first launch and after updates.
 val packNodeProject by tasks.registering(Zip::class) {
     from(repoRoot) {
-        include("server.js", "online.js", "recommend.js", "lyrics.js", "romanize.js", "package.json", "public/**", "node_modules/**")
+        include("server.js", "online.js", "recommend.js", "blend.js", "lyrics.js", "romanize.js", "package.json", "public/**", "node_modules/**")
     }
     // Node for Android can't load Unicode property data, so \p{â€¦} patterns are a syntax error
     // there. express's path-to-regexp uses them only to check route parameter names (Vybe's are

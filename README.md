@@ -113,7 +113,11 @@ Mix your taste with a friend's into one shared playlist. You each run your own V
 1. Open **Blend**, add your name, tap **Copy code** and send the code (it starts with `VYBE-TASTE-`) to your friend in any chat app.
 2. Paste the code your friend sends you and tap **Create Blend**.
 
-The Blend starts with songs you both love, then takes turns between your favourites and theirs, and shows a taste-match percentage. It's built from your likes and what you play most, and it updates as *you* listen; to pick up changes in your friend's taste, ask them for a new code (**•••** → *Update their taste*).
+**The match score** compares four things, each from 0 to 100%: the artists you both play (counts most), songs you both love, genres, and the languages you listen in (Hindi and Punjabi count as close, so do Korean and Japanese). It shows the breakdown, the artists you share and a one-line verdict, and you both see the same number. With only a few songs on either side it says so and stays near the middle until there's more to go on.
+
+**The playlist** starts with songs you both love, then takes fair turns between your favourites and theirs, picking first the ones the other person is most likely to enjoy. Every few songs there's one **new for you both**: songs that go with what you both play that neither of you has played yet (tap **New picks** for fresh ones). No artist takes over, and songs you marked "Not interested" stay out. On phones each song shows whose it is.
+
+It's built from your likes and what you play most, and it updates as *you* listen; to pick up changes in your friend's taste, ask them for a new code (**•••** → *Update their taste*). Codes from older Vybe versions still work, and older versions can read new codes.
 
 ## Listen together
 

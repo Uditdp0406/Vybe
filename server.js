@@ -14,7 +14,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createOnline } from './online.js';
-import { createRecommender, songKey, artistKey, firstArtist } from './recommend.js';
+import { createRecommender, songKey, artistKeys, normKey } from './recommend.js';
+import { tasteVectors, matchScore, inCommon, mixBlend, verdict } from './blend.js';
 import { createLyrics } from './lyrics.js';
 const APP_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 
@@ -216,7 +217,7 @@ state.profile ||= { id: crypto.randomBytes(6).toString('hex'), name: '' }; // wh
 state.blends ||= [];         // [{id, friendId, friendName, friendTracks, createdAt, updatedAt}]
 const online = createOnline({ dataDir: DATA_DIR, binDir: path.join(__dirname, 'bin'), defaultCountry: config.country });
 await online.loadCatalog();
-for (const b of state.blends) for (const t of b.friendTracks) online.remember(t);
+for (const b of state.blends) for (const t of [...b.friendTracks, ...(b.discover?.tracks || [])]) online.remember(t);
 let downloaded = {}; // downloaded songs (see "downloads" below)
 const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id), ...recs.referenced(), ...Object.keys(downloaded)].filter(online.isOnlineId));
 const saveState = () => { online.saveCatalog(referencedIds); return writeJson(STATE_FILE, state); };
@@ -522,49 +523,91 @@ const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
 // Same learned taste as recommendations: full listens, skips, likes, Not interested, recency.
 const myTaste = (max = 60) => recs.topTaste(max);
 
-function weightsBy(tracks, keyFn) {
-  const m = new Map();
-  for (const t of tracks) { const k = keyFn(t); if (k) m.set(k, (m.get(k) || 0) + t.w); }
-  return m;
+// Your side of a Blend. When the friend's code is from an older Vybe (songs only), your
+// artists and genres come from your songs too, so both sides are measured the same way.
+function myBlendTaste(friendHasProfile) {
+  const sum = recs.tasteSummary();
+  return { songs: myTaste(), ...(friendHasProfile ? { artists: sum.artists, genres: sum.genres } : {}), dislikedKeys: sum.dislikedKeys };
 }
-function cosine(a, b) {
-  let dot = 0, na = 0, nb = 0;
-  for (const [k, v] of a) { na += v * v; if (b.has(k)) dot += v * b.get(k); }
-  for (const v of b.values()) nb += v * v;
-  return na && nb ? dot / Math.sqrt(na * nb) : 0;
-}
+const friendTaste = (b) => ({ songs: b.friendTracks, artists: b.friendArtists, genres: b.friendGenres });
 
-// Songs you both love first, then turns between your favourites and theirs. Songs by
-// artists the other person also likes move up.
 function computeBlend(b, size = 50) {
-  const mine = myTaste(), theirs = b.friendTracks;
-  const myArtists = weightsBy(mine, artistKey), theirArtists = weightsBy(theirs, artistKey);
-  const mySongs = new Map(mine.map((t) => [songKey(t), t])), theirSongs = new Map(theirs.map((t) => [songKey(t), t]));
-  const sharedKeys = [...mySongs.keys()].filter((k) => theirSongs.has(k));
-  const union = new Set([...mySongs.keys(), ...theirSongs.keys()]).size;
-  const jaccard = union ? sharedKeys.length / union : 0;
-  const match = mine.length && theirs.length ? Math.round(100 * Math.min(1, Math.sqrt(0.75 * cosine(myArtists, theirArtists) + 0.25 * jaccard))) : null;
-
-  const out = [], used = new Set();
-  const push = (t, from) => { const k = songKey(t); if (out.length < size && !used.has(k)) { used.add(k); out.push({ ...t, from }); } };
-  sharedKeys.sort((x, y) => (theirSongs.get(y).w + mySongs.get(y).w) - (theirSongs.get(x).w + mySongs.get(x).w))
-    .forEach((k) => push(mySongs.get(k), 'both'));
-  const boosted = (list, other) => list.map((t) => ({ t, s: t.w * (other.has(artistKey(t)) ? 1.6 : 1) })).sort((x, y) => y.s - x.s).map((x) => x.t);
-  const a = boosted(mine, theirArtists), c = boosted(theirs, myArtists);
-  for (let i = 0; out.length < size && (i < a.length || i < c.length); i++) {
-    if (a[i]) push(a[i], 'me');
-    if (c[i]) push(c[i], 'friend');
-  }
+  const theirs = friendTaste(b);
+  const hasProfile = !!(theirs.artists?.length);
+  const me = myBlendTaste(hasProfile);
+  const A = tasteVectors(me, { useProfile: hasProfile }), B = tasteVectors(theirs, { useProfile: hasProfile });
+  const score = me.songs.length && theirs.songs.length ? matchScore(A, B) : { match: null, parts: {} };
+  const together = inCommon(A, B);
+  const mineKeys = new Set(me.songs.map(songKey));
+  const shared = theirs.songs.filter((t) => mineKeys.has(songKey(t))).length;
+  const disliked = new Set(state.dislikes);
+  const skip = (t) => disliked.has(t.id) || me.dislikedKeys.has(songKey(t));
+  const known = new Set([...mineKeys, ...theirs.songs.map(songKey)]), titles = new Set([...me.songs, ...theirs.songs].map((t) => normKey(t.title)));
+  const discover = (b.discover?.tracks || []).filter((t) => !known.has(songKey(t)) && !titles.has(normKey(t.title)));
+  const tracks = mixBlend({ mine: me.songs, theirs: theirs.songs, A, B, discover, size, skip });
   return {
-    id: b.id, me: state.profile.name || 'You', friend: b.friendName, match, shared: sharedKeys.length,
-    updatedAt: b.updatedAt, mineCount: mine.length, theirCount: theirs.length,
-    tracks: out.map(({ w, ...t }) => t),
+    id: b.id, me: state.profile.name || 'You', friend: b.friendName, match: score.match, verdict: verdict(score.match),
+    parts: score.parts, early: !!score.early, shared, inCommon: together,
+    updatedAt: b.updatedAt, discoverAt: b.discover?.at || null, mineCount: me.songs.length, theirCount: theirs.songs.length,
+    tracks: tracks.map(({ w, ...t }) => t),
   };
 }
 function blendSummary(b) {
-  const { tracks, ...rest } = computeBlend(b);
+  const { tracks, parts, inCommon: _, ...rest } = computeBlend(b);
   return { ...rest, count: tracks.length, covers: tracks.map((t) => t.cover).filter(Boolean).slice(0, 4) };
 }
+
+// "New for both of you": songs that go with what you both play (the YouTube Mixes of your
+// shared songs and of each person's songs the other would like), that neither has played.
+// Kept for a day; refreshed in the background when you open the Blend.
+const discovering = new Map();
+function refreshDiscover(b, country, { force = false } = {}) {
+  if (!force && b.discover && Date.now() - b.discover.at < DAY_MS) return Promise.resolve();
+  if (discovering.has(b.id)) return discovering.get(b.id);
+  const job = (async () => {
+    const theirs = friendTaste(b);
+    const hasProfile = !!(theirs.artists?.length);
+    const me = myBlendTaste(hasProfile);
+    const A = tasteVectors(me, { useProfile: hasProfile }), B = tasteVectors(theirs, { useProfile: hasProfile });
+    const mineKeys = new Set(me.songs.map(songKey)), theirKeys = new Set(theirs.songs.map(songKey));
+    // Seeds: a song you both love, then the songs from each side that suit the other best.
+    const both = me.songs.filter((t) => theirKeys.has(songKey(t)));
+    const bridge = (list, V) => list.map((t) => ({ t, s: t.w * (1 + 2 * artistKeys(t).reduce((m, k) => Math.max(m, V.artists.get(k) || 0), 0)) }))
+      .sort((x, y) => y.s - x.s).map((x) => x.t);
+    const mineB = bridge(me.songs.filter((t) => !theirKeys.has(songKey(t))), B), theirsB = bridge(theirs.songs.filter((t) => !mineKeys.has(songKey(t))), A);
+    // Three lists, so both sides get a say: from what you share, from your songs that suit
+    // your friend, and from theirs that suit you.
+    const groups = [both.slice(0, 2), mineB.slice(0, 2), theirsB.slice(0, 2)].map((g) => g.map((t) => t.id)).filter((g) => g.length);
+    if (!groups.length) return;
+    const exclude = [...me.songs, ...theirs.songs].map((t) => t.id);
+    const results = await Promise.race([
+      Promise.allSettled(groups.map((seeds) => recs.mixFor({ seeds, country, exclude, size: 20 }))),
+      new Promise((_, no) => setTimeout(() => no(new Error('slow')), 20000)),
+    ]);
+    // Not a song either of you has, nor another version of one (a remix, a lofi cover).
+    const known = new Set([...mineKeys, ...theirKeys]), titles = new Set([...me.songs, ...theirs.songs].map((t) => normKey(t.title)));
+    const likes = (V, t) => artistKeys(t).some((k) => V.artists.has(k));
+    // Within each list, songs by artists you both like first; then take turns between the lists.
+    const lists = results.filter((r) => r.status === 'fulfilled').map((r) => r.value
+      .filter((t) => !known.has(songKey(t)) && !titles.has(normKey(t.title)) && !me.dislikedKeys.has(songKey(t)))
+      .map((t, i) => { const x = likes(A, t), y = likes(B, t); return { t, s: (x && y ? 1.3 : x || y ? 0.3 : 0) - i * 0.02 }; })
+      .sort((p, q) => q.s - p.s).map((p) => p.t));
+    const tracks = [], seen = new Set();
+    for (let i = 0; tracks.length < 12 && lists.some((l) => i < l.length); i++) {
+      for (const l of lists) {
+        const t = l[i];
+        if (t && !seen.has(songKey(t)) && tracks.length < 12) { seen.add(songKey(t)); tracks.push(t); }
+      }
+    }
+    if (!tracks.length) return;
+    for (const t of tracks) online.remember(t);
+    b.discover = { at: Date.now(), tracks };
+    saveState();
+  })().catch((e) => console.warn('Blend picks:', e.message)).finally(() => discovering.delete(b.id));
+  discovering.set(b.id, job);
+  return job;
+}
+const DAY_MS = 864e5;
 
 app.get('/api/profile', (req, res) => res.json(state.profile));
 app.put('/api/profile', (req, res) => {
@@ -576,7 +619,9 @@ app.put('/api/profile', (req, res) => {
 app.get('/api/taste-code', (req, res) => {
   const top = myTaste();
   const t = top.map((x) => [x.id, x.title, x.artist, x.artistId || '', x.albumId || '', Math.round(x.duration || 0), x.w]);
-  res.json({ code: pack(TASTE, { v: 1, p: state.profile.id, n: state.profile.name || 'A friend', at: Date.now(), t }), count: top.length });
+  const { artists, genres } = recs.tasteSummary();
+  // v stays 1 so older Vybe versions still read it; they ignore the artists (a) and genres (g).
+  res.json({ code: pack(TASTE, { v: 1, p: state.profile.id, n: state.profile.name || 'A friend', at: Date.now(), t, a: artists, g: genres }), count: top.length });
 });
 
 app.get('/api/blends', (req, res) => res.json(state.blends.map(blendSummary)));
@@ -603,16 +648,33 @@ app.post('/api/blends', wrap(async (req) => {
     return { ...base, w: Math.max(0, Math.min(100, Number(w) || 1)) };
   });
   const friendName = String(d.n || 'Friend').trim().slice(0, 40) || 'Friend';
+  const num = (x) => Math.max(0, Math.min(100000, Number(x) || 0));
+  const str = (x) => String(x || '').slice(0, 120);
+  const friendArtists = Array.isArray(d.a) ? d.a.slice(0, 60).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && r[0]).map((r) => [str(r[0]), str(r[1]), num(r[2])]) : [];
+  const friendGenres = Array.isArray(d.g) ? d.g.slice(0, 20).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && r[0]).map((r) => [str(r[0]), num(r[1])]) : [];
   let b = state.blends.find((x) => x.friendId === d.p);
-  if (b) Object.assign(b, { friendName, friendTracks, updatedAt: Date.now() });
-  else state.blends.push(b = { id: crypto.randomUUID(), friendId: d.p, friendName, friendTracks, createdAt: Date.now(), updatedAt: Date.now() });
+  if (b) Object.assign(b, { friendName, friendTracks, friendArtists, friendGenres, updatedAt: Date.now() });
+  else state.blends.push(b = { id: crypto.randomUUID(), friendId: d.p, friendName, friendTracks, friendArtists, friendGenres, createdAt: Date.now(), updatedAt: Date.now() });
   saveState();
+  // New songs for both of you: wait a little for them, the rest arrive next time.
+  await Promise.race([refreshDiscover(b, country(req), { force: true }), new Promise((r) => setTimeout(r, 15000))]);
   return computeBlend(b);
 }));
 
-app.get('/api/blends/:id', wrap((req) => {
-  const b = state.blends.find((x) => x.id === req.params.id);
+const findBlend = (id) => {
+  const b = state.blends.find((x) => x.id === id);
   if (!b) throw Object.assign(new Error('Blend not found'), { status: 404 });
+  return b;
+};
+app.get('/api/blends/:id', wrap((req) => {
+  const b = findBlend(req.params.id);
+  refreshDiscover(b, country(req)); // in the background, if it's been a day
+  return computeBlend(b);
+}));
+// Fresh "new for both of you" songs now.
+app.post('/api/blends/:id/refresh', wrap(async (req) => {
+  const b = findBlend(req.params.id);
+  await refreshDiscover(b, country(req), { force: true });
   return computeBlend(b);
 }));
 
