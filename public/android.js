@@ -8,6 +8,7 @@ window.vybeRemote = (cmd) => {
   else if (cmd === 'pause') audio.pause();
   else if (cmd === 'next') next();
   else if (cmd === 'prev') prev();
+  else if (cmd.startsWith('seekby:')) { const s = Number(cmd.slice(7)); if (isFinite(s) && isFinite(audio.duration)) audio.currentTime = Math.max(0, Math.min(audio.duration - 1, audio.currentTime + s)); }
   else if (cmd.startsWith('seek:')) { const s = Number(cmd.slice(5)); if (isFinite(s)) audio.currentTime = s; }
 };
 

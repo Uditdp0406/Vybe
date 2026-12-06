@@ -13,6 +13,9 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
 import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -49,9 +52,13 @@ class PlayerService : Service() {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() = remote("play")
                 override fun onPause() = remote("pause")
+                override fun onStop() = remote("pause")
                 override fun onSkipToNext() = remote("next")
                 override fun onSkipToPrevious() = remote("prev")
+                override fun onFastForward() = remote("seekby:10")
+                override fun onRewind() = remote("seekby:-10")
                 override fun onSeekTo(pos: Long) = remote("seek:${pos / 1000.0}")
+                override fun onMediaButtonEvent(intent: Intent): Boolean = mediaButton(intent) || super.onMediaButtonEvent(intent)
             })
             isActive = true
         }
@@ -93,6 +100,46 @@ class PlayerService : Service() {
 
     private fun remote(cmd: String) {
         MainActivity.instance?.remote(cmd)
+    }
+
+    // Earbud and headset buttons. Most earbuds send "next" for a double tap, but some (and
+    // wired headsets) send play/pause twice or three times: 1 press = play/pause,
+    // 2 = next song, 3 = previous song.
+    private val main = Handler(Looper.getMainLooper())
+    private var presses = 0
+    private val pressesDone = Runnable {
+        when (presses) {
+            1 -> remote(if (playing) "pause" else "play")
+            2 -> remote("next")
+            else -> remote("prev")
+        }
+        presses = 0
+    }
+    @Suppress("DEPRECATION")
+    private fun mediaButton(intent: Intent): Boolean {
+        val e = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
+        val code = e.keyCode
+        val handled = code in setOf(
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP, KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND,
+        )
+        if (!handled) return false
+        if (e.action != KeyEvent.ACTION_DOWN || e.repeatCount > 0) return true // one action per press
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                presses++
+                main.removeCallbacks(pressesDone)
+                if (presses >= 3) pressesDone.run() else main.postDelayed(pressesDone, 400)
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> remote("play")
+            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> remote("pause")
+            KeyEvent.KEYCODE_MEDIA_NEXT -> remote("next")
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> remote("prev")
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> remote("seekby:10")
+            KeyEvent.KEYCODE_MEDIA_REWIND -> remote("seekby:-10")
+        }
+        return true
     }
 
     // While music plays with the screen off, keep the CPU and Wi-Fi awake so it doesn't stop.
@@ -141,7 +188,10 @@ class PlayerService : Service() {
         session.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(
+                    // Bluetooth earbuds only treat Vybe as a player if it takes all the basic
+                    // controls (stop, rewind and fast-forward too).
                     PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_STOP or PlaybackStateCompat.ACTION_REWIND or PlaybackStateCompat.ACTION_FAST_FORWARD or
                         PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_SEEK_TO
                 )
                 .setState(if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED, position, if (playing) 1f else 0f)
