@@ -245,6 +245,30 @@ class MainActivity : Activity() {
         runJs("window.vybeMusicPermission && window.vybeMusicPermission($granted, $settings)")
     }
 
+    private var pendingExport: String? = null
+
+    /** A backup file was picked (restore) or a place to save one was chosen (export). */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        when (requestCode) {
+            RESTORE_REQUEST -> if (resultCode == RESULT_OK && uri != null) thread(name = "restore") {
+                val text = runCatching {
+                    contentResolver.openInputStream(uri)!!.use { it.readBytes().also { b -> require(b.size < 40_000_000) }.toString(Charsets.UTF_8) }
+                }.getOrNull()
+                runJs(if (text != null) "window.vybeRestoreFile && window.vybeRestoreFile(${JSONObject.quote(text)})"
+                      else "typeof toast === 'function' && toast(\"Could not read that file\")")
+            }
+            EXPORT_REQUEST -> {
+                val json = pendingExport.also { pendingExport = null }
+                if (resultCode == RESULT_OK && uri != null && json != null) thread(name = "export") {
+                    val ok = runCatching { contentResolver.openOutputStream(uri, "wt")!!.use { it.write(json.toByteArray()) } }.isSuccess
+                    runJs("window.vybeBackupSaved && window.vybeBackupSaved($ok)")
+                }
+            }
+        }
+    }
+
     /** Run a bit of JavaScript in the page (from any thread). */
     fun runJs(js: String) { main.post { if (!isDestroyed) web.evaluateJavascript(js, null) } }
 
@@ -324,6 +348,42 @@ class MainActivity : Activity() {
             .put("version", runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "")
             .toString()
 
+        /**
+         * Keep a copy of the backup in Downloads/Vybe ("Vybe backup.json"), replacing the last
+         * one. Survives uninstalling, so a reinstall can restore it. Android 10+.
+         */
+        @JavascriptInterface
+        fun saveBackup(json: String): Boolean {
+            if (Build.VERSION.SDK_INT < 29) return false
+            thread(name = "backup") { Backups.saveCopy(this@MainActivity, json) }
+            return true
+        }
+
+        /** Save a backup wherever the person picks (Google Drive, Downloads…). */
+        @JavascriptInterface
+        fun exportBackup(json: String, name: String) {
+            main.post {
+                pendingExport = json
+                runCatching {
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/json").putExtra(Intent.EXTRA_TITLE, name.take(80)), EXPORT_REQUEST)
+                }.onFailure { runJs("window.vybeBackupSaved && window.vybeBackupSaved(false)") }
+            }
+        }
+
+        /** Pick a backup file to restore; its text goes to window.vybeRestoreFile. */
+        @JavascriptInterface
+        fun pickBackup() {
+            main.post {
+                runCatching {
+                    val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "application/octet-stream", "text/plain"))
+                    Backups.downloadsFolder()?.let { pick.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, it) }
+                    startActivityForResult(pick, RESTORE_REQUEST)
+                }
+            }
+        }
+
         /** Share a Blend or Listen together code through WhatsApp, Messages, etc. */
         @JavascriptInterface
         fun share(text: String) {
@@ -336,6 +396,8 @@ class MainActivity : Activity() {
     companion object {
         @Volatile var instance: MainActivity? = null
         private const val MUSIC_REQUEST = 7
+        private const val RESTORE_REQUEST = 8
+        private const val EXPORT_REQUEST = 9
         private val BG = Color.parseColor("#0b0a1a")
         private fun splash(text: String) =
             "<html><body style=\"margin:0;height:100vh;display:grid;place-items:center;background:#0b0a1a;color:#bab4da;font-family:sans-serif\">" +

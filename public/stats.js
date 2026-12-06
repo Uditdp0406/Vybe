@@ -58,6 +58,7 @@ function welcomeModal() {
   m.innerHTML = `<form class="modal welcome"><h3>Welcome to Vybe</h3>
     <p class="hint">What should we call you?</p>
     <input name="name" maxlength="40" placeholder="Your name (optional)" autocomplete="name" value="${esc(myName())}">
+    ${window.vybeRestoreOffer?.() || ''}
     <p class="fine">To count how many people use Vybe, the app sends Vybe's developer, about once a day: ${SHARED_LIST}. Never what you play or search. Leave the name empty to stay anonymous. You can change this any time in Settings.</p>
     <div class="row"><button type="button" class="pill-btn ghost" data-off>Don't share</button><button class="pill-btn">Continue</button></div></form>`;
   m.hidden = false;
@@ -69,8 +70,7 @@ function welcomeModal() {
     store.set('stats.on', share);
     if (share) stats.checkin(true);
   };
-  f.onsubmit = (e) => { e.preventDefault(); done(true); };
-  $('[data-off]', m).onclick = () => done(false);
+  f.onsubmit = (e) => { e.preventDefault(); done(true); };  $('[data-off]', m).onclick = () => done(false);
 }
 
 views.settings = function () {
@@ -89,6 +89,7 @@ views.settings = function () {
       ${STATS_URL ? `<label class="set-row"><span><b>Share usage info</b><small>Helps count how many people use Vybe. Shares ${SHARED_LIST}, about once a day. Never what you play or search. Turning it off deletes what was shared.</small></span>
         <input type="checkbox" id="setShare" class="switch" ${stats.on() ? 'checked' : ''}></label>` : ''}
       ${window.vybeDownloadSetting?.() || ''}
+      ${window.vybeBackupSetting?.() || ''}
       <div class="set-row"><span><b>Version</b><small id="updateNote">${esc(stats.device().version || D.version || '')}</small></span>${window.vybeUpdateButton ? window.vybeUpdateButton() : ''}</div>
     </section>`;
 };

@@ -26,8 +26,8 @@ android {
         applicationId = "app.vybe.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.4.3"
+        versionCode = 13
+        versionName = "1.4.4"
         // Phones are ARM. For the x86_64 emulator, build with -Pvybe.abis=x86_64
         ndk { abiFilters += ((findProperty("vybe.abis") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a")) }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_shared", "-DNODE_DIR=${nodeMobile.absolutePath.replace('\\', '/')}") } }
@@ -81,7 +81,7 @@ dependencies {
 // assets. The app unpacks it on first launch and after updates.
 val packNodeProject by tasks.registering(Zip::class) {
     from(repoRoot) {
-        include("server.js", "online.js", "recommend.js", "blend.js", "lyrics.js", "romanize.js", "package.json", "public/**", "node_modules/**")
+        include("server.js", "online.js", "recommend.js", "blend.js", "search.js", "lyrics.js", "romanize.js", "package.json", "public/**", "node_modules/**")
     }
     // Node for Android can't load Unicode property data, so \p{â€¦} patterns are a syntax error
     // there. express's path-to-regexp uses them only to check route parameter names (Vybe's are

@@ -69,6 +69,9 @@ object NodeRunner {
         Thread(null, {
             val code = startNode(arrayOf("node", File(project, "server.js").absolutePath))
             log(context, "[Vybe] Node exited with code $code")
+            // Node can only start once per process. End this one: the player service is bound
+            // to it, so Android starts a fresh engine (otherwise the app waits forever).
+            android.os.Process.killProcess(android.os.Process.myPid())
         }, "node", 16L * 1024 * 1024).start()
     }
 

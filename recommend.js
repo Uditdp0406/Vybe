@@ -417,7 +417,7 @@ export function createRecommender({ online, state, save, log = console }) {
     vibeList({ seeds: seeds.filter((id) => cat(id)), country, size, exclude, cap: 2, artist: false });
 
   return {
-    recordListen, setDislike, home, radio, referenced, topTaste, tasteSummary, mixFor,
+    recordListen, setDislike, home, radio, referenced, topTaste, tasteSummary, mixFor, refresh: touch,
     moods: Object.entries(MOODS).map(([id, m]) => ({ id, label: m.label })),
     genres: Object.entries(GENRES).map(([id, g]) => ({ id, label: g.label })),
   };

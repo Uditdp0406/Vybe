@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Same as backup_rules.xml, for Android 12 and newer (cloud backup and moving to a new phone). -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="data/state.json" />
+        <include domain="file" path="data/catalog.json" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="data/state.json" />
+        <include domain="file" path="data/catalog.json" />
+    </device-transfer>
+</data-extraction-rules>

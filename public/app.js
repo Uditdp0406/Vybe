@@ -1162,15 +1162,15 @@ const views = {
     html(r) {
       const { q } = r;
       if (!q) return browseHtml();
-      const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-      const match = (s) => { s = s.toLowerCase(); return terms.every((t) => s.includes(t)); };
+      const match = fuzzyMatcher([q, r.corrected].filter(Boolean));
       const localSongs = D.tracks.filter((t) => match(`${t.title} ${t.artist} ${t.album}`)).map((t) => t.id);
       const pls = D.playlists.filter((p) => match(p.name));
       const songs = r.songs.map((s) => s.id);
       const ctx = { type: 'search', id: q, name: `Search “${q}”`, href: location.hash };
       let h = '';
       if (r.error) h += `<div class="empty small">${ico('wifiOff')}<h3>Online search failed</h3><p>${esc(r.error.message)}</p></div>`;
-      const ql = q.toLowerCase();
+      if (r.corrected) h += `<p class="did-you-mean">Showing results for <b>${esc(r.corrected)}</b>. <a href="#/search/${encodeURIComponent(`"${q}"`)}">Search for “${esc(q)}” instead</a></p>`;
+      const ql = (r.corrected || q).toLowerCase();
       const artistWins = r.artists[0] && r.artists[0].name.toLowerCase().includes(ql) && !(r.songs[0] && r.songs[0].title.toLowerCase().includes(ql));
       const top = artistWins ? 'artist' : r.songs[0] ? 'song' : r.artists[0] ? 'artist' : null;
       if (top) {
@@ -1186,7 +1186,7 @@ const views = {
       if (songs.length > 4) h += `<h2 class="section">More songs</h2>${trackTable(songs.slice(4), ctx, { playIds: songs, offset: 4 })}`;
       if (pls.length) h += `<h2 class="section">Your playlists</h2><div class="grid row">${pls.map(playlistCard).join('')}</div>`;
       h += `<h2 class="section">From YouTube</h2><div id="ytResults">${loadingHtml()}</div>`;
-      after(() => loadYouTube(q));
+      after(() => loadYouTube(r.corrected || q));
       return h;
     },
   },
@@ -1345,6 +1345,28 @@ function browseHtml() {
   if (D.tracks.length) h += `<div class="genre" style="background:#1e3264" data-href="#/songs">Local files<span class="count">${plural(D.tracks.length, 'song')}</span></div>`;
   h += genres.map((g) => `<div class="genre" style="background:${colorFor(g.name)}" data-href="#/genre/${encodeURIComponent(g.name)}">${esc(g.name)}<span class="count">${plural(g.tracks.length, 'local song')}</span></div>`).join('');
   return h + '</div>';
+}
+
+// Matches text against what you searched, forgiving a letter or two per word ("chana" finds
+// "Channa", "kesriya" finds "Kesariya"). Any of `queries` may match (what you typed, or
+// the corrected spelling).
+function editDist(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+const searchWords = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').split(/[\s\x00-\x2f\x3a-\x40\x5b-\x60\x7b-\xbf -⁯]+/).filter(Boolean);
+function fuzzyMatcher(queries) {
+  const sets = queries.map(searchWords).filter((w) => w.length);
+  const near = (w, have) => have.some((h) => h.includes(w) || (w.length >= 4 && Math.abs(h.length - w.length) <= 2 && editDist(h, w) <= (w.length >= 7 ? 2 : 1)));
+  return (text) => {
+    const have = searchWords(text);
+    return sets.some((ws) => ws.every((w) => near(w, have)));
+  };
 }
 
 async function loadYouTube(q) {

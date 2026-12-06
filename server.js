@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { createOnline } from './online.js';
 import { createRecommender, songKey, artistKeys, normKey } from './recommend.js';
 import { tasteVectors, matchScore, inCommon, mixBlend, verdict } from './blend.js';
+import { createSearch } from './search.js';
 import { createLyrics } from './lyrics.js';
 const APP_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 
@@ -222,6 +223,7 @@ let downloaded = {}; // downloaded songs (see "downloads" below)
 const referencedIds = () => new Set([...state.likes, ...state.playlists.flatMap((p) => p.tracks), ...state.history.slice(0, 200).map((h) => h.id), ...recs.referenced(), ...Object.keys(downloaded)].filter(online.isOnlineId));
 const saveState = () => { online.saveCatalog(referencedIds); return writeJson(STATE_FILE, state); };
 const recs = createRecommender({ online, state, save: () => saveState() });
+const finder = createSearch({ online });
 const lyrics = createLyrics({ dataDir: DATA_DIR });
 await lyrics.load();
 // The client sends metadata for online tracks it references so we can show them after a restart.
@@ -237,7 +239,9 @@ const wrap = (fn) => async (req, res) => {
 
 // ---------- http ----------
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+const smallJson = express.json({ limit: '1mb' });
+// (a restore can be bigger; it reads its own body)
+app.use((req, res, next) => (req.path === '/api/restore' ? next() : smallJson(req, res, next)));
 // no-cache = the browser re-checks each file (cheap: unchanged files aren't re-sent), so
 // phones pick up a new version of the app without needing a hard refresh.
 app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
@@ -374,7 +378,7 @@ const country = (req) => req.query.country;
 app.get('/api/search', wrap(async (req) => {
   const q = String(req.query.q || '').trim().slice(0, 200);
   if (!q) return { songs: [], albums: [], artists: [] };
-  return online.search(q, country(req));
+  return finder.smartSearch(q, country(req));
 }));
 app.get('/api/search/youtube', wrap(async (req) => {
   const q = String(req.query.q || '').trim().slice(0, 200);
@@ -609,6 +613,76 @@ function refreshDiscover(b, country, { force = false } = {}) {
 }
 const DAY_MS = 864e5;
 
+// ---------- Backup: everything you'd miss after reinstalling ----------
+// Likes, playlists, what you played (for recommendations), Not interested, Blends, your
+// name, plus the song details they need. Not downloaded songs (too big) or caches.
+function makeBackup() {
+  const catalog = [...referencedIds()].map((id) => online.catalog.get(id)).filter(Boolean);
+  for (const b of state.blends) for (const t of b.friendTracks) catalog.push(t);
+  const counts = { likes: state.likes.length, playlists: state.playlists.length, plays: (state.listens || []).length + state.history.length, blends: state.blends.length };
+  counts.total = counts.likes + counts.playlists + counts.plays + counts.blends;
+  return { app: 'vybe', kind: 'backup', v: 1, at: Date.now(), version: APP_VERSION, counts, state, catalog };
+}
+app.get('/api/backup', (req, res) => {
+  const b = makeBackup();
+  if (req.query.download) res.set('Content-Disposition', `attachment; filename="Vybe backup ${new Date().toISOString().slice(0, 10)}.json"`);
+  res.json(b);
+});
+
+// Add a backup to what's here: nothing you have now is lost, and restoring twice is harmless.
+const isId = (x) => typeof x === 'string' && x.length > 0 && x.length <= 300;
+const isEvent = (x) => x && isId(x.id) && Number.isFinite(x.at);
+function mergeBackup(b) {
+  const s = b.state || {};
+  const before = { likes: state.likes.length, playlists: state.playlists.length };
+  const fresh = !state.likes.length && !state.playlists.length && !state.history.length && !(state.listens || []).length;
+  const union = (a, more) => [...new Set([...a, ...(Array.isArray(more) ? more.filter(isId) : [])])];
+  // Song details first, so everything below can be shown.
+  for (const t of Array.isArray(b.catalog) ? b.catalog.slice(0, 50000) : []) {
+    if (t && online.isOnlineId(t.id) && typeof t.title === 'string') online.remember({ ...t, online: true });
+  }
+  state.likes = union(state.likes, s.likes);
+  state.dislikes = union(state.dislikes || [], s.dislikes).slice(0, 1000);
+  for (const p of Array.isArray(s.playlists) ? s.playlists : []) {
+    if (!p || !isId(p.id) || typeof p.name !== 'string') continue;
+    const tracks = Array.isArray(p.tracks) ? p.tracks.filter(isId) : [];
+    const mine = state.playlists.find((x) => x.id === p.id);
+    if (mine) mine.tracks = union(mine.tracks, tracks);
+    else state.playlists.push({ ...p, tracks });
+  }
+  const events = (a, more, max) => {
+    const seen = new Set(a.map((e) => `${e.id}|${e.at}`));
+    const add = (Array.isArray(more) ? more : []).filter((e) => isEvent(e) && !seen.has(`${e.id}|${e.at}`));
+    return [...a, ...add].sort((x, y) => y.at - x.at).slice(0, max);
+  };
+  state.history = events(state.history, s.history, 500);
+  state.listens = events(state.listens || [], s.listens, 3000);
+  if (s.plays && typeof s.plays === 'object') {
+    for (const [id, n] of Object.entries(s.plays)) if (isId(id) && Number.isFinite(n)) state.plays[id] = Math.max(state.plays[id] || 0, n);
+  }
+  for (const bl of Array.isArray(s.blends) ? s.blends : []) {
+    if (!bl || !isId(bl.id) || !isId(bl.friendId) || !Array.isArray(bl.friendTracks)) continue;
+    for (const t of bl.friendTracks) if (t && online.isOnlineId(t.id)) online.remember(t);
+    const i = state.blends.findIndex((x) => x.friendId === bl.friendId);
+    if (i < 0) state.blends.push(bl);
+    else if ((bl.updatedAt || 0) > (state.blends[i].updatedAt || 0)) state.blends[i] = { ...bl, id: state.blends[i].id };
+  }
+  // A fresh install takes back who you were (so friends' Blends still know you).
+  if (s.profile && isId(s.profile.id)) {
+    if (fresh) state.profile = { id: s.profile.id, name: String(s.profile.name || '').slice(0, 40) };
+    else if (!state.profile.name && s.profile.name) state.profile.name = String(s.profile.name).slice(0, 40);
+  }
+  saveState();
+  recs.refresh(); // recommendations learn from the restored listening
+  return { ok: true, added: { likes: state.likes.length - before.likes, playlists: state.playlists.length - before.playlists }, counts: makeBackup().counts };
+}
+app.post('/api/restore', express.json({ limit: '40mb' }), wrap((req) => {
+  const b = req.body?.backup;
+  if (!b || b.app !== 'vybe' || b.kind !== 'backup' || !b.state) throw bad("That isn't a Vybe backup file.");
+  if (b.v > 1) throw bad('This backup is from a newer Vybe. Update Vybe first, then restore it.');
+  return mergeBackup(b);
+}));
+
 app.get('/api/profile', (req, res) => res.json(state.profile));
 app.put('/api/profile', (req, res) => {
   if (typeof req.body?.name === 'string') state.profile.name = req.body.name.trim().slice(0, 40);
@@ -697,7 +771,15 @@ app.post('/api/live/pack', (req, res) => {
 });
 app.post('/api/live/unpack', wrap((req) => ({ data: unpack(LIVE, req.body?.code, 'Listen together') })));
 
-app.listen(config.port, config.host, () => {
+// If the port is still held for a moment (the engine that just stopped), try again a few times.
+let listenTries = 0;
+const server = app.listen(config.port, config.host);
+server.on('error', (e) => {
+  if (e.code !== 'EADDRINUSE' || ++listenTries > 10) { console.error(`Can't start Vybe on port ${config.port}: ${e.message}`); process.exit(1); }
+  console.warn(`Port ${config.port} is busy, trying again…`);
+  setTimeout(() => server.listen(config.port, config.host), 1000);
+});
+server.once('listening', () => {
   const shown = config.host === '0.0.0.0' ? 'localhost' : config.host;
   console.log(`\n  Vybe is playing at http://${shown}:${config.port}\n`);
   console.log('  Music folders:');

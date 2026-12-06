@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's backup to the person's Google account (Android 11 and older). Only what can't be
+     downloaded again: likes, playlists, history, Blends and the song details they need.
+     Downloaded songs would push it over Android's 25 MB limit, and then nothing is saved. -->
+<full-backup-content>
+    <include domain="file" path="data/state.json" />
+    <include domain="file" path="data/catalog.json" />
+</full-backup-content>

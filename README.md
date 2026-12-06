@@ -42,7 +42,7 @@ You can also play your own files (MP3, FLAC, M4A/AAC, OGG/Opus, WAV, AIFF, WebM)
 ## Features
 
 - Home with top songs and popular albums for your country, recently played, your top tracks and playlists
-- Search across songs, artists and albums (plus raw YouTube results) from the full-width bar at the top of every page, with browse categories
+- Search across songs, artists and albums (plus raw YouTube results) from the full-width bar at the top of every page, with browse categories. Spelling mistakes are fixed for you ("arjit singh kesriya" shows *Showing results for arijit singh kesariya*; put words in "quotes" to search exactly what you typed). The original song comes before its remixes, lofi, sped-up and vocals-only versions, and when Apple only has other versions of a song (like Alfaaz), the original is taken from YouTube and shown first
 - Artist pages (popular songs, albums, singles and EPs) and album pages
 - Liked Songs, plus local Songs, Albums and Artists views
 - **Your library** (the Library chip, or Playlists in the sidebar): Liked Songs and all your playlists in one place
@@ -162,7 +162,13 @@ Every release must be signed with the same key, or phones refuse the update. The
 
 ## Where your data lives
 
-Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON. Back that folder up if you care about your playlists. Deleting `data/library.json` forces a full rescan. `data/mixes.json`, `streams.json`, `resolved.json` and `lyrics.json` are only caches (YouTube Mixes, audio links, which YouTube upload is which catalog song, and lyrics); deleting them is safe.
+Playlists, likes, play history, info about songs you've saved, and the local library cache are stored in `data/` as plain JSON.
+
+**Backups.** *Settings → Backup* saves a backup file (likes, playlists, listening history, Not interested, Blends and your name) and restores one; restoring adds to what you have, so nothing is lost and restoring twice is harmless. On a phone, Vybe also:
+- keeps a copy in **Downloads/Vybe/Vybe backup.json**, updated when you open or leave Vybe if anything changed. Files there stay when the app is uninstalled, so after reinstalling, the welcome card's **Used Vybe before?** opens it.
+- lets Android back it up to your Google account (only that data, not downloaded songs, so it stays under Android's 25 MB limit). Reinstalling then brings it back on its own, if backup is on in your phone's settings.
+
+Downloaded songs aren't in backups (they're big); download them again after reinstalling. Deleting `data/library.json` forces a full rescan. `data/mixes.json`, `streams.json`, `resolved.json` and `lyrics.json` are only caches (YouTube Mixes, audio links, which YouTube upload is which catalog song, and lyrics); deleting them is safe.
 
 ## Usage info (what's shared)
 
