@@ -13,6 +13,7 @@ import { existsSync, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { versionOf } from './search.js';
 
 const ITUNES = process.env.ITUNES_BASE || 'https://itunes.apple.com';
 // Apple moved its chart feed here (the old rss.applemarketingtools.com address redirects to it)
@@ -101,7 +102,15 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       await fs.rename(tmp, CATALOG_FILE);
     }, 500);
   }
-  const remember = (t) => { if (t?.id) { const old = catalog.get(t.id); catalog.set(t.id, old ? { ...old, ...t, ytId: t.ytId || old.ytId } : t); } return t; };
+  // (Keeps a song's studio upload once found: another video of it doesn't replace it.)
+  const remember = (t) => {
+    if (t?.id) {
+      const old = catalog.get(t.id);
+      const keep = old?.studio && !t.studio ? { ytId: old.ytId, studio: true } : { ytId: t.ytId || old?.ytId };
+      catalog.set(t.id, old ? { ...old, ...t, ...keep } : t);
+    }
+    return t;
+  };
   // it: Apple catalog songs, yt: YouTube uploads, sp: songs imported from a Spotify playlist
   const isOnlineId = (id) => /^(it|yt|sp):/.test(id);
 
@@ -697,7 +706,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       .replace(/[([]?\s*(पूरा|पूर्ण)\s*(वीडियो)?\s*(गाना|सांग)\s*[)\]]?|एचडी|लिरिकल/g, ' ').replace(/।+/g, ' | ');
     t = t.replace(/\s*[([]([^)\]]*)[)\]]/g, (m, inner) => (NOISE.test(inner) ? ' ' : m));
     // emoji (as ranges: the Android app's Node 18 rejects \p{Extended_Pictographic})
-    t = t.replace(/[\u{1F000}-\u{1FAFF}☀-➿⬀-⯿️‍]/gu, '').replace(/^((lyrical|lyrics|full video|full song|video song|video|audio|lyric video|\d+k(\/\d+k)?|hd)\s*[:\-–]\s*)+/i, '');
+    t = t.replace(/[\u{1F000}-\u{1FAFF}☀-➿⬀-⯿️‍]/gu, '').replace(/^((lyrical|lyrics|full video|full song|video song|video|audio|lyric video|\d+k(\/\d+k)?|hd)\s*[:\-–|｜]\s*)+/i, '');
     const parts = t.split(/\s*[|｜]\s*/).map((s) => s.trim()).filter(Boolean);
     let head = (parts[0] || t).replace(NOISE_TAIL, '').replace(/[\s\-–—:]+$/, '').trim();
     head = head.replace(/^"([^"]+)"\s*/, '$1 ').replace(NOISE_TAIL, '').trim();
@@ -855,6 +864,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
       if (x.kind !== 'song') continue;
       const n = norm(x.trackName);
       if (!(n === want || n.startsWith(want + ' ') || want.startsWith(n + ' '))) continue;
+      if (versionOf(x.trackName) !== versionOf(t.title)) continue; // a remix or reprise isn't the song itself
       let s = 1;
       if (t.duration && x.trackTimeMillis) { const d = Math.abs(x.trackTimeMillis / 1000 - t.duration); s += d <= 15 ? 1 : d <= 45 ? 0.3 : -1; }
       if (album && norm(x.collectionName).includes(norm(album))) s += 1;
@@ -987,15 +997,97 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     return s;
   }
 
+  // ---- The studio recording
+  // YouTube Music's "songs" are the labels' official studio audio (the "Artist - Topic"
+  // uploads): the same recording Spotify and Apple play, at the album's length. Music and
+  // lyric videos often add intros, dialogue, sound effects or a film mix, and plain YouTube
+  // search can't find the studio upload, so Vybe asks YouTube Music for it first.
+  const YTM_SONGS = 'EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D'; // the "Songs" filter
+  const ytmVersion = () => { const d = new Date(Date.now() - 45 * 86400e3); return `1.${d.toISOString().slice(0, 10).replace(/-/g, '')}.01.00`; };
+  async function ytMusicSongs(q) {
+    const key = 'ytm:' + q.toLowerCase();
+    const hit = apiCache.get(key);
+    if (hit) return hit;
+    const res = await fetch('https://music.youtube.com/youtubei/v1/search?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': UA, Origin: 'https://music.youtube.com', 'Accept-Language': 'en-US,en;q=0.9' },
+      body: JSON.stringify({ context: { client: { clientName: 'WEB_REMIX', clientVersion: ytmVersion(), hl: 'en', gl: cc(defaultCountry) } }, query: q, params: YTM_SONGS }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error('YouTube Music search HTTP ' + res.status);
+    const songs = [];
+    walkData(await res.json(), (o) => {
+      const r = o.musicResponsiveListItemRenderer;
+      if (!r) return;
+      const cols = (r.flexColumns || []).map((c) => c.musicResponsiveListItemFlexColumnRenderer?.text?.runs || []);
+      const watch = r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint;
+      const id = r.playlistItemData?.videoId || watch?.videoId;
+      const type = watch?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType;
+      if (!id || type !== 'MUSIC_VIDEO_TYPE_ATV') return; // studio audio only, not music videos
+      const info = (cols[1] || []).map((x) => x.text).join('').split(' • ');
+      const time = info.find((s) => /^\d+:\d\d(:\d\d)?$/.test(s.trim()));
+      songs.push({ id, title: (cols[0] || []).map((x) => x.text).join(''), artists: info[0] || '', duration: time ? hms(time.trim()) : null });
+    });
+    return apiCache.set(key, songs, 7 * 24 * 3600 * 1000);
+  }
+  const artistsOf = (s) => String(s || '').split(/\s*(?:,|&|\bx\b|\band\b|\bfeat\.?|\bft\.?)\s*/i).map(norm).filter((a) => a.length > 1);
+  // Same song and same version: "Kesariya (From "Brahmastra")" = "Kesariya", but
+  // "Saiyaara Reprise - Female" is not "Saiyaara".
+  const sameSong = (a, b) => norm(a) === norm(b) && versionOf(a) === versionOf(b);
+  // The studio upload of a song, or null when YouTube Music has no clear match.
+  // loose: for a YouTube video, whose length may include an intro.
+  async function findStudio(t, { loose = false } = {}) {
+    const mine = artistsOf(t.artist);
+    if (!t.title || !mine.length) return null;
+    const songs = await ytMusicSongs(`${mine[0]} ${t.title.replace(/\s*[([].*?[)\]]/g, '')}`);
+    let best = null, bestD = Infinity;
+    for (const s of songs) {
+      if (!sameSong(t.title, s.title)) continue;
+      const theirs = norm(s.artists);
+      const artistOk = mine.some((a) => theirs.includes(a));
+      const d = t.duration && s.duration ? Math.abs(s.duration - t.duration) : null;
+      const ok = loose ? artistOk && d != null && d <= 30
+        : (artistOk && (d == null || d <= 6)) || (d != null && d <= 2);
+      if (ok && (d ?? 99) < bestD) { best = s; bestD = d ?? 99; }
+    }
+    return best?.id || null;
+  }
+
   async function findVideoId(t) {
-    if (t.ytId) return t.ytId;
-    const q = `${String(t.artist).split(',')[0]} - ${t.title}`;
-    const entries = await ytSearch(`${q} audio`, 8);
-    if (!entries.length) throw new Error('No YouTube match found');
-    entries.sort((a, b) => scoreVideo(b, t) - scoreVideo(a, t));
-    t.ytId = entries[0].id;
+    // t.studio: whether this pick is the studio upload (undefined: chosen before Vybe looked for one)
+    if (t.ytId && t.studio != null) return t.ytId;
+    let id = null, looked = false;
+    try { id = await findStudio(t); looked = true; } catch (e) { log.warn('  YouTube Music lookup failed:', e.message); }
+    if (id) { t.ytId = id; t.studio = true; remember(t); return id; }
+    if (!t.ytId) {
+      const q = `${String(t.artist).split(',')[0]} - ${t.title}`;
+      const entries = await ytSearch(`${q} audio`, 8);
+      if (!entries.length) throw new Error('No YouTube match found');
+      entries.sort((a, b) => scoreVideo(b, t) - scoreVideo(a, t));
+      t.ytId = entries[0].id;
+    }
+    if (looked) t.studio = false;
     remember(t);
     return t.ytId;
+  }
+
+  // Which upload to play for a track id. A YouTube video plays from its song's studio
+  // upload when there's a sure match (same song, same singer, length within 30s).
+  async function audioId(id, t) {
+    if (!id.startsWith('yt:')) return findVideoId(t);
+    const vid = id.slice(3);
+    const song = resolvedTrack(t);
+    if (song && song.id !== t.id) return findVideoId(song).catch(() => vid);
+    if (t.studio != null) return t.audioId || vid;
+    // Live, cover and other versions aren't on the studio album; a label's channel isn't the singer.
+    if (t.label || versionOf(t.title) || /\b(live|cover|unplugged|concert)\b/i.test(`${t.title} ${t.album}`)) return vid;
+    try {
+      const sid = await findStudio(t, { loose: true });
+      t.studio = !!sid;
+      if (sid && sid !== vid) t.audioId = sid;
+      remember(t);
+      return sid || vid;
+    } catch { return vid; }
   }
 
   // Best sound first: YouTube's Opus audio (~130-160 kbps) sounds clearer than its AAC at the
@@ -1052,7 +1144,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
     if (inflight.has(id)) return inflight.get(id);
     const p = (async () => {
       const t = await getTrack(id, country);
-      const ytId = id.startsWith('yt:') ? id.slice(3) : await findVideoId(t);
+      const ytId = await audioId(id, t);
       return { track: t, ytId, stream: await streamInfo(ytId) };
     })().finally(() => inflight.delete(id));
     inflight.set(id, p);
@@ -1239,7 +1331,7 @@ export function createOnline({ dataDir, binDir, defaultCountry = 'US', log = con
   async function fetchSong(id, country) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const track = await getTrack(id, country);
-      const ytId = id.startsWith('yt:') ? id.slice(3) : await findVideoId(track); // (no need for the Opus link)
+      const ytId = await audioId(id, track);
       const key = ytId + ':m4a';
       const s = await streamInfo(ytId, { m4a: true });
       const dl = download(key, s, () => streamInfo(ytId, { m4a: true }));
