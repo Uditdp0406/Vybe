@@ -286,6 +286,10 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun downloadUpdate(url: String) = Updater.download(this@MainActivity, url)
 
+        /** Has the person allowed Vybe to install apps? */
+        @JavascriptInterface
+        fun canInstall(): Boolean = Updater.canInstall(this@MainActivity)
+
         /** Install the already-downloaded update (after allowing "install unknown apps"). */
         @JavascriptInterface
         fun installUpdate() {

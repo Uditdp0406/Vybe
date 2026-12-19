@@ -90,7 +90,7 @@ views.settings = function () {
         <input type="checkbox" id="setShare" class="switch" ${stats.on() ? 'checked' : ''}></label>` : ''}
       ${window.vybeDownloadSetting?.() || ''}
       ${window.vybeBackupSetting?.() || ''}
-      <div class="set-row"><span><b>Version</b><small id="updateNote">${esc(stats.device().version || D.version || '')}</small></span>${window.vybeUpdateButton ? window.vybeUpdateButton() : ''}</div>
+      ${window.vybeUpdateRow?.() || `<div class="set-row"><span><b>Version</b><small>${esc(stats.device().version || D.version || '')}</small></span></div>`}
     </section>`;
 };
 

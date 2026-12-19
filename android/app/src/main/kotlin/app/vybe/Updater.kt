@@ -30,6 +30,7 @@ object Updater {
 
     @Volatile private var busy = false
     @Volatile private var installing = 0L // when an install was handed to Android (one at a time)
+    @Volatile private var confirm: Intent? = null // Android's "update this app?" screen, while it waits for an answer
     private fun apkFile(context: Context) = File(context.cacheDir, "update/vybe-update.apk")
 
     /** Tell the page how it's going: { state, progress?, message? }. */
@@ -40,12 +41,22 @@ object Updater {
         MainActivity.instance?.runJs("window.vybeUpdate && window.vybeUpdate(${j})")
     }
 
+    fun canInstall(context: Context) = Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
+
+    /** The APK at this address is already here, complete and newer than the installed Vybe. */
+    private fun alreadyHere(context: Context, url: String): Boolean = runCatching {
+        val apk = apkFile(context)
+        val version = context.packageManager.getPackageArchiveInfo(apk.path, 0)?.versionName
+        version != null && url.endsWith("-$version.apk") && run { check(context, apk); true }
+    }.getOrDefault(false)
+
     fun download(context: Context, url: String) {
         if (busy) return
         if (!url.startsWith(RELEASES) || !url.endsWith(".apk")) { report("error", message = "That isn't a Vybe release"); return }
         busy = true
         thread(name = "update") {
             try {
+                if (alreadyHere(context, url)) { install(context); return@thread }
                 val out = apkFile(context).apply { parentFile?.mkdirs(); delete() }
                 val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000; readTimeout = 30_000; instanceFollowRedirects = true
@@ -93,7 +104,7 @@ object Updater {
     fun install(context: Context) {
         val apk = apkFile(context)
         if (!apk.isFile) { report("error", message = "Download the update first"); return }
-        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+        if (!canInstall(context)) {
             report("permission")
             val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -103,7 +114,13 @@ object Updater {
             }
             return
         }
-        if (System.currentTimeMillis() - installing < 60_000) return // already waiting on Android's installer
+        // Android's question is still open (the person left it without answering): show it again.
+        confirm?.let { c ->
+            report("confirm")
+            if (runCatching { (MainActivity.instance ?: context).startActivity(c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
+            confirm = null
+        }
+        if (System.currentTimeMillis() - installing < 60_000) { report("installing"); return } // being handed to Android
         installing = System.currentTimeMillis()
         report("installing")
         try {
@@ -148,14 +165,16 @@ object Updater {
     class InstallResult : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-            if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) installing = 0L
+            installing = 0L // Android has it now
+            if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) Updater.confirm = null
             when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                     // Android's "Do you want to update this app?" screen
                     @Suppress("DEPRECATION")
-                    val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                    if (confirm != null) context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    val ask = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    Updater.confirm = ask
                     report("confirm")
+                    if (ask != null) runCatching { (MainActivity.instance ?: context).startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 }
                 PackageInstaller.STATUS_SUCCESS -> report("done") // (Vybe restarts as the new version)
                 PackageInstaller.STATUS_FAILURE_ABORTED -> report("cancelled")

@@ -248,6 +248,19 @@ app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res) => re
 
 const publicTrack = ({ path: _p, mtime: _m, ...t }) => ({ ...t, cover: t.cover ? `/api/cover/${t.id}` : null });
 
+// The newest release, read from GitHub's release page. The Android app asks here when GitHub's
+// API refuses (it allows 60 requests an hour per network address, shared on mobile data).
+const RELEASES = 'https://github.com/Uditdp0406/Vybe/releases';
+app.get('/api/update', wrap(async () => {
+  const r = await fetch(`${RELEASES}/latest`, { redirect: 'manual', signal: AbortSignal.timeout(7000) });
+  const version = /\/releases\/tag\/v?([\d.]+)$/.exec(r.headers.get('location') || '')?.[1];
+  if (!version) throw new Error(`GitHub answered ${r.status}`);
+  const url = `${RELEASES}/download/v${version}/Vybe-${version}.apk`;
+  const apk = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(7000) });
+  if (!apk.ok) throw new Error(`GitHub answered ${apk.status}`);
+  return { version, url, size: Number(apk.headers.get('content-length')) || null, notes: '' };
+}));
+
 app.get('/api/library', (req, res) => {
   res.json({
     tracks: Object.values(library.tracks).map(publicTrack),
